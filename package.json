@@ -1,7 +1,7 @@
 {
   "name": "merry-light",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "scripts": {
     "dev": "vite --host",
@@ -9,7 +9,8 @@
     "preview": "vite preview --host",
     "test": "vitest run",
     "icons": "node --experimental-strip-types scripts/make-icons.mjs",
-    "pixelate": "node scripts/pixelate.mjs"
+    "pixelate": "node scripts/pixelate.mjs",
+    "map-refs": "node scripts/map-refs.ts"
   },
   "devDependencies": {
     "galmuri": "^2.40.3",

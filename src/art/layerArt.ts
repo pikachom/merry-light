@@ -1,4 +1,4 @@
-// Placeholder aerial backgrounds, one per zoom layer, drawn in code (S4 swaps in pixel-art images via LayerDef.image).
+// Aerial backgrounds, one per zoom layer: pixel-art images (LayerDef.image), with code-drawn placeholders until they load.
 // Each layer's art is a list of shapes and window lights in world units, built once from a fixed seed.
 // The geography backdrop (sea, land, globe, space) is shared by the outer layers so their coastlines always agree.
 
@@ -7,6 +7,7 @@ import {
   ASIA_CITIES, EAST_ASIA_LAND, GLOBE_RADIUS, KOREA_CITIES, KOREA_COAST, WORLD_CITIES, WORLD_LAND,
   facesSeoul, globe, globeRim, local, type LatLon, type Pt,
 } from '../data/geo';
+import { IMAGE_FRAMES } from '../data/imageFrames';
 import { LAYERS, type LayerDef } from '../data/layers';
 
 export interface View {
@@ -435,34 +436,97 @@ export function layerAlpha(size: number, span: number, shortSide: number): numbe
   return small * big;
 }
 
-const images = new Map<string, HTMLImageElement>();
+/** Share of the image width that fades out at each edge, so a layer melts into the one around it. */
+const FEATHER = 0.12;
+/** Brightness of a layer nobody has lit yet; it brightens to full as its lights are connected. */
+const UNLIT_BRIGHTNESS = 0.45;
 
-/** The layer's pixel-art background once it has loaded, else null (the code placeholder is drawn instead). */
-function imageFor(src: string): HTMLImageElement | null {
-  let img = images.get(src);
-  if (!img) {
-    img = new Image();
-    img.src = src;
-    images.set(src, img);
-  }
-  return img.complete && img.naturalWidth > 0 ? img : null;
+interface LayerImage {
+  lit: HTMLCanvasElement;
+  dark: HTMLCanvasElement;
 }
 
-/** Draw one layer's art. `fill` (0..1) is how much of the layer the player has lit; it brightens the windows. */
+const layerImages = new Map<string, LayerImage | 'loading' | 'failed'>();
+
+/** Globe art reaches a little past the globe so its atmosphere rim survives the cut-out. */
+const GLOBE_MASK = 1.05;
+
+/**
+ * Bright and dimmed copies of the image. Inner layers get feathered square edges so they melt into the
+ * layer around them; the Earth is cut out to its disc so the drawn starfield shows around it.
+ */
+function prepare(img: HTMLImageElement, layer: LayerDef): LayerImage {
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+  const globe = layer === LAYERS[LAYERS.length - 1];
+  const f = Math.max(1, Math.round(w * FEATHER));
+  const ramp = (d: number) => {
+    const t = Math.min(1, Math.max(0, d / f));
+    return t * t * (3 - 2 * t);
+  };
+  const disc = ((GLOBE_RADIUS * GLOBE_MASK) / (IMAGE_FRAMES[layer.id] ?? layer.size)) * w;
+  const edge = (x: number, y: number) =>
+    globe
+      ? Math.min(1, Math.max(0, disc - Math.hypot(x + 0.5 - w / 2, y + 0.5 - h / 2)))
+      : ramp(Math.min(x, w - 1 - x)) * ramp(Math.min(y, h - 1 - y));
+  const make = (brightness: number) => {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const g = c.getContext('2d', { willReadFrequently: true })!;
+    g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, w, h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        d.data[i] *= brightness;
+        d.data[i + 1] *= brightness;
+        d.data[i + 2] *= brightness;
+        d.data[i + 3] *= edge(x, y);
+      }
+    }
+    g.putImageData(d, 0, 0);
+    return c;
+  };
+  return { lit: make(1), dark: make(UNLIT_BRIGHTNESS) };
+}
+
+/** The layer's pixel-art background once loaded, else null (the code placeholder is drawn meanwhile). */
+function layerImage(layer: LayerDef): LayerImage | null {
+  const src = layer.image;
+  if (!src) return null;
+  const hit = layerImages.get(src);
+  if (hit && hit !== 'loading' && hit !== 'failed') return hit;
+  if (!hit) {
+    layerImages.set(src, 'loading');
+    const img = new Image();
+    img.onload = () => layerImages.set(src, prepare(img, layer));
+    img.onerror = () => layerImages.set(src, 'failed');
+    img.src = src;
+  }
+  return null;
+}
+
+/** Draw one layer's art. `fill` (0..1) is how much of the layer the player has lit; it brightens the layer. */
 export function drawLayer(v: View, layer: LayerDef, alpha: number, fill: number) {
   if (alpha <= 0.01) return;
   const { g } = v;
+  const img = layerImage(layer);
+  if (img) {
+    const size = (IMAGE_FRAMES[layer.id] ?? layer.size) * v.k;
+    const x = Math.round(v.cx - size / 2);
+    const y = Math.round(v.cy - size / 2);
+    const s = Math.round(size);
+    g.globalAlpha = alpha;
+    g.drawImage(img.dark, x, y, s, s);
+    g.globalAlpha = alpha * fill;
+    if (fill > 0) g.drawImage(img.lit, x, y, s, s);
+    g.globalAlpha = 1;
+    return;
+  }
   const art = artFor(layer.id);
   g.globalAlpha = alpha;
-  const img = layer.image ? imageFor(layer.image) : null;
-  if (img) {
-    // Fit the image's width to the layer square, centered on the origin.
-    const w = layer.size * v.k;
-    const h = (w * img.naturalHeight) / img.naturalWidth;
-    g.drawImage(img, Math.round(v.cx - w / 2), Math.round(v.cy - h / 2), Math.round(w), Math.round(h));
-  } else {
-    for (const s of art.shapes) drawShape(v, s);
-  }
+  for (const s of art.shapes) drawShape(v, s);
   const bright = alpha * (0.14 + 0.86 * fill);
   for (const gl of art.glows) {
     const sx = X(v, gl.x);

@@ -34,6 +34,7 @@ const from = (to: Pt) => [pt(0, 0), to];
 export const LAYERS: LayerDef[] = [
   {
     id: 'bulb',
+    image: 'art/bulb.png',
     size: 1,
     nodes: 8,
     cost: 10,
@@ -43,6 +44,7 @@ export const LAYERS: LayerDef[] = [
   },
   {
     id: 'tree',
+    image: 'art/tree.png',
     size: 6,
     nodes: 24,
     cost: 60,
@@ -52,6 +54,7 @@ export const LAYERS: LayerDef[] = [
   },
   {
     id: 'home',
+    image: 'art/home.png',
     size: 36,
     nodes: 30,
     cost: 700,
@@ -60,6 +63,7 @@ export const LAYERS: LayerDef[] = [
   },
   {
     id: 'alley',
+    image: 'art/alley.png',
     size: 216,
     nodes: 36,
     cost: 9e3,
@@ -72,6 +76,7 @@ export const LAYERS: LayerDef[] = [
   },
   {
     id: 'town',
+    image: 'art/town.png',
     size: 1296,
     nodes: 40,
     cost: 1.2e5,
@@ -84,6 +89,7 @@ export const LAYERS: LayerDef[] = [
   },
   {
     id: 'seoul',
+    image: 'art/seoul.png',
     size: 7776,
     nodes: 44,
     cost: 1.6e6,
@@ -99,6 +105,7 @@ export const LAYERS: LayerDef[] = [
   },
   {
     id: 'korea',
+    image: 'art/korea.png',
     size: 46656,
     nodes: 48,
     cost: 1.5e7,
@@ -117,6 +124,7 @@ export const LAYERS: LayerDef[] = [
   },
   {
     id: 'asia',
+    image: 'art/asia.png',
     size: 279936,
     nodes: 52,
     cost: 1.5e8,
@@ -125,6 +133,7 @@ export const LAYERS: LayerDef[] = [
   },
   {
     id: 'earth',
+    image: 'art/earth.png',
     size: 1679616,
     nodes: 60,
     cost: 1.5e9,
