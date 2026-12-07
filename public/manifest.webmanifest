@@ -1,0 +1,16 @@
+{
+  "name": "메리 라이트",
+  "short_name": "메리라이트",
+  "description": "전구 하나로 지구 전체를 크리스마스 야경으로 밝히는 도트 방치 게임",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b0d1f",
+  "theme_color": "#0b0d1f",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
