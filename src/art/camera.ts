@@ -10,9 +10,8 @@ export const MIN_SPAN = 0.35;
 export const FRAME_MARGIN = 2.5;
 /** Every lit light stays on screen (span ≥ farthest lit light × this). */
 const KEEP_IN_VIEW = 2.1;
-/** Limits for pinch/wheel looking around. */
+/** Closest the player can pinch in. They can never zoom out past the auto view: the growing scale is earned. */
 export const USER_MIN_SPAN = 0.12;
-export const USER_MAX_SPAN = LAYERS[LAYERS.length - 1].size * 1.5;
 
 const layerFrames = new WeakMap<LightNode[], number[]>();
 
@@ -71,15 +70,14 @@ export class Camera {
     if (Math.abs(this.userLog) < 1e-4) this.userLog = 0;
   }
 
-  /** Add a zoom offset from the player (positive = zoom out). */
+  /** Add a zoom offset from the player (negative = zoom in; zooming out stops at the auto view). */
   look(deltaLog: number) {
     this.setUser(this.userLog + deltaLog);
   }
 
   setUser(userLog: number) {
     const lo = Math.log(USER_MIN_SPAN) - this.logSpan;
-    const hi = Math.log(USER_MAX_SPAN) - this.logSpan;
-    this.userLog = Math.max(lo, Math.min(hi, userLog));
+    this.userLog = Math.max(lo, Math.min(0, userLog));
     this.idleFor = 0;
   }
 

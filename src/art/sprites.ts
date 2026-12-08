@@ -82,3 +82,71 @@ export function glowSprite(color: string): HTMLCanvasElement {
   glowCache.set(color, c);
   return c;
 }
+
+// ── Event sprites (temporary art until S4) ──
+
+function paint(rows: string[], pal: Record<string, string>): HTMLCanvasElement {
+  const c = canvas(rows[0].length, rows.length);
+  const g = c.getContext('2d')!;
+  rows.forEach((row, y) =>
+    [...row].forEach((ch, x) => {
+      if (ch === '.') return;
+      g.fillStyle = pal[ch];
+      g.fillRect(x, y, 1, 1);
+    }),
+  );
+  return c;
+}
+
+// Santa's sleigh pulled by a red-nosed reindeer, flying right. Two leg frames.
+// r/R sleigh red (dark/light), p/P gift, g runner gold, k rein, b/h body/head, a antler, N nose, l leg, t tail.
+const SLEIGH_TOP = [
+  '..........................a.a',
+  'rr........................aa.',
+  'rRr.....pp...............hhh.',
+  'rRr....pPPp..............hhhN',
+  'rRrrrrrrrrrrkkkkk.bbbbbbbbh..',
+  'rRRRRRRRRRRr.....tbbbbbbbb...',
+  '.rRRRRRRRRr.......bbbbbbbb...',
+];
+const SLEIGH_LEGS = [
+  ['..........g.......l.l...l.l..', '.gggggggggg.......l..l.l..l..'],
+  ['..........g........l.l.l.l...', '.gggggggggg......l...l...l...'],
+];
+const SLEIGH_PAL: Record<string, string> = {
+  r: '#8c1c2c',
+  R: '#e43b44',
+  p: '#63c74d',
+  P: '#ffe066',
+  g: '#feae34',
+  k: '#c9a24a',
+  b: '#8a5a3a',
+  h: '#a8714a',
+  a: '#e6d2a0',
+  N: '#ff3b3b',
+  l: '#5a3a28',
+  t: '#efe4d0',
+};
+const sleighFrames: HTMLCanvasElement[] = [];
+
+export function sleighSprite(frame: number): HTMLCanvasElement {
+  const i = frame & 1;
+  return (sleighFrames[i] ??= paint([...SLEIGH_TOP, ...SLEIGH_LEGS[i]], SLEIGH_PAL));
+}
+
+// Lumi, the little star spirit. Y gold, W glow white, e eyes, c blush.
+const LUMI = [
+  '....Y....',
+  '...YWY...',
+  'YYYWWWYYY',
+  '.YWeWeWY.',
+  '..WcWcW..',
+  '..YWWWY..',
+  '.YWY.YWY.',
+  '.Y.....Y.',
+];
+let lumiCache: HTMLCanvasElement | null = null;
+
+export function lumiSprite(): HTMLCanvasElement {
+  return (lumiCache ??= paint(LUMI, { Y: '#ffd34d', W: '#fff6d0', e: '#3a2a50', c: '#ff8ad8' }));
+}

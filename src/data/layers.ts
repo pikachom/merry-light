@@ -57,7 +57,7 @@ export const LAYERS: LayerDef[] = [
     image: 'art/home.png',
     size: 36,
     nodes: 30,
-    cost: 700,
+    cost: 4e3,
     prod: 22,
     paths: () => [rect(5, -14, 15, -4), line(5, -9, 15, -9), line(0, 4, 0, 15), rect(-16, -16, 16, 16)],
   },
@@ -66,7 +66,7 @@ export const LAYERS: LayerDef[] = [
     image: 'art/alley.png',
     size: 216,
     nodes: 36,
-    cost: 9e3,
+    cost: 1e5,
     prod: 170,
     paths: () => [
       line(-100, 24, 100, 24),
@@ -79,7 +79,7 @@ export const LAYERS: LayerDef[] = [
     image: 'art/town.png',
     size: 1296,
     nodes: 40,
-    cost: 1.2e5,
+    cost: 1.9e6,
     prod: 1.3e3,
     paths: () => [
       ...[-550, -330, -150, 150, 330, 550].map((v) => line(v, -620, v, 620)),
@@ -92,7 +92,7 @@ export const LAYERS: LayerDef[] = [
     image: 'art/seoul.png',
     size: 7776,
     nodes: 44,
-    cost: 1.6e6,
+    cost: 3e7,
     prod: 1e4,
     paths: () => [
       Array.from({ length: 40 }, (_, i) => pt(-3800 + i * 195, 1400 + 450 * Math.sin((-3800 + i * 195) / 1500))),
@@ -108,7 +108,7 @@ export const LAYERS: LayerDef[] = [
     image: 'art/korea.png',
     size: 46656,
     nodes: 48,
-    cost: 1.5e7,
+    cost: 3.5e8,
     prod: 8e4,
     paths: () => {
       const c = (k: keyof typeof KOREA_CITIES) => local(...KOREA_CITIES[k]);
@@ -127,7 +127,7 @@ export const LAYERS: LayerDef[] = [
     image: 'art/asia.png',
     size: 279936,
     nodes: 52,
-    cost: 1.5e8,
+    cost: 4e9,
     prod: 6.5e5,
     paths: () => ASIA_CITIES.map((c) => from(local(...c))),
   },
@@ -136,7 +136,7 @@ export const LAYERS: LayerDef[] = [
     image: 'art/earth.png',
     size: 1679616,
     nodes: 60,
-    cost: 1.5e9,
+    cost: 4.7e10,
     prod: 5e6,
     paths: () => WORLD_CITIES.map((c) => globe(...c)).filter((p): p is Pt => p !== null).map(from),
   },

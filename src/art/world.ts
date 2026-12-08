@@ -1,14 +1,17 @@
 // The full-screen world: geography, nested layer art, the light network, snow.
 // Draws into a low-resolution canvas that CSS scales up with crisp pixels.
-// Also owns the view input: tap (forwarded to the game), pinch and wheel (look around; the camera drifts back).
+// Also owns the view input: tap (forwarded to the game), pinch (zoom in only; the camera drifts back).
+// Event effects on top: blackouts, heavy snow (prism glints), the sleigh and Lumi (both catchable by tapping).
 
 import { LAYER_START, TOTAL_LIGHTS, buildNetwork, layerProgress, litPerLayer } from '../core/network';
 import type { GameState } from '../core/state';
 import type { Pt } from '../data/geo';
+import { IMAGE_FRAMES } from '../data/imageFrames';
 import { LAYERS } from '../data/layers';
 import { Camera, autoSpan } from './camera';
 import { PAL, drawGeo, drawGuide, drawLayer, layerAlpha, type View } from './layerArt';
-import { BULB_COLORS, BULB_H, BULB_W, bulbSprite, glowSprite } from './sprites';
+import { LUMI_SEC, SLEIGH_SEC } from '../data/tuning';
+import { BULB_COLORS, BULB_H, BULB_W, bulbSprite, glowSprite, lumiSprite, sleighSprite } from './sprites';
 
 /** Seconds a new wire takes to reach its bulb. */
 const WIRE_TIME = 0.3;
@@ -21,6 +24,26 @@ interface Flake {
   v: number;
   ph: number;
 }
+
+/** Event state the renderer shows (from the game's fx). */
+export interface WorldFx {
+  /** 0 = lights on, 1 = full blackout. */
+  blackout: number;
+  /** Grid overload 0..1: the lights flicker as it nears 1. */
+  heat: number;
+  snowing: boolean;
+  prism: boolean;
+  /** Seconds left on screen (0 = not there). */
+  sleigh: number;
+  lumi: number;
+}
+
+export const NO_FX: WorldFx = { blackout: 0, heat: 0, snowing: false, prism: false, sleigh: 0, lumi: 0 };
+
+type Catchable = 'sleigh' | 'lumi';
+/** Extra art pixels around a catchable sprite that still count as a hit (fingers are big). */
+const HIT_PAD = 10;
+const PRISM_COLORS = ['#ff8a8a', '#ffd34d', '#8aff9e', '#8ad8ff', '#d58aff'];
 
 const colorOf = (i: number) => BULB_COLORS[(i * 7 + (i >> 3)) % BULB_COLORS.length];
 
@@ -39,6 +62,8 @@ export class World {
   private pointers = new Map<number, { x: number; y: number }>();
   private pinch: { d: number; base: number } | null = null;
   private guideCache = new Map<number, Pt[][]>();
+  /** Where catchable sprites were drawn last frame (art pixels). */
+  private targets: { kind: Catchable; x: number; y: number; w: number; h: number }[] = [];
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -59,7 +84,8 @@ export class World {
     this.canvas.width = this.w;
     this.canvas.height = this.h;
     this.g.imageSmoothingEnabled = false;
-    this.flakes = Array.from({ length: Math.round((this.w * this.h) / 1800) }, () => ({
+    // Three times the usual snow is kept ready for snowfall events.
+    this.flakes = Array.from({ length: Math.round((this.w * this.h) / 600) }, () => ({
       x: Math.random() * this.w,
       y: Math.random() * this.h,
       v: 4 + Math.random() * 9,
@@ -72,7 +98,7 @@ export class World {
     this.shown = -1;
   }
 
-  render(s: GameState, nextFrac: number, now: number, dt: number) {
+  render(s: GameState, nextFrac: number, now: number, dt: number, fx: WorldFx = NO_FX) {
     const net = buildNetwork(s.seed);
     this.track(s.lit, now);
     const target = autoSpan(s.lit, net);
@@ -95,14 +121,81 @@ export class World {
     drawGeo(v, span);
 
     const fills = litPerLayer(s.lit).map((n, k) => n / LAYERS[k].nodes);
-    for (let k = LAYERS.length - 1; k >= 0; k--) drawLayer(v, LAYERS[k], layerAlpha(LAYERS[k].size, span, short), fills[k]);
+    // Fade by the size the art is drawn at (an image can be framed tighter than its layer).
+    for (let k = LAYERS.length - 1; k >= 0; k--) {
+      const L = LAYERS[k];
+      drawLayer(v, L, layerAlpha(IMAGE_FRAMES[L.id] ?? L.size, span, short), fills[k]);
+    }
 
     const cur = layerProgress(s.lit).layer;
     const curPx = LAYERS[cur].size * v.k;
     if (s.lit < TOTAL_LIGHTS && curPx > 24) drawGuide(v, this.guide(cur), 0.22);
 
     this.drawNetwork(v, s.lit, nextFrac, net);
-    this.drawSnow(v, dt);
+    this.drawPower(v, fx);
+    this.drawSnow(v, dt, fx);
+    this.targets = [];
+    if (fx.sleigh > 0) this.drawSleigh(v, fx.sleigh);
+    if (fx.lumi > 0) this.drawLumi(v, fx.lumi);
+  }
+
+  /** Which catchable event (if any) is under a tap at client coordinates. */
+  hit(clientX: number, clientY: number): Catchable | null {
+    const r = this.canvas.getBoundingClientRect();
+    const x = ((clientX - r.left) / Math.max(1, r.width)) * this.w;
+    const y = ((clientY - r.top) / Math.max(1, r.height)) * this.h;
+    for (const tg of this.targets) {
+      if (x >= tg.x - HIT_PAD && x <= tg.x + tg.w + HIT_PAD && y >= tg.y - HIT_PAD && y <= tg.y + tg.h + HIT_PAD) return tg.kind;
+    }
+    return null;
+  }
+
+  /** Blackout: the town goes dark. Overload: the lights flicker before the fuse blows. */
+  private drawPower(v: View, fx: WorldFx) {
+    const { g, t } = v;
+    let dark = fx.blackout * 0.72;
+    if (fx.blackout > 0 && Math.sin(t * 31) > 0.93) dark *= 0.6; // a dying flicker
+    if (fx.heat > 0.6 && Math.sin(t * 23 + Math.sin(t * 7) * 3) > 1.6 - fx.heat) dark = Math.max(dark, 0.35 * fx.heat);
+    if (dark <= 0) return;
+    g.globalAlpha = dark;
+    g.fillStyle = '#02030a';
+    g.fillRect(0, 0, this.w, this.h);
+    g.globalAlpha = 1;
+  }
+
+  private drawSleigh(v: View, left: number) {
+    const { g, t } = v;
+    const spr = sleighSprite(Math.floor(t * 8));
+    const p = 1 - left / SLEIGH_SEC;
+    const x = Math.round(-spr.width - 4 + (this.w + spr.width + 8) * p);
+    const y = Math.round(this.h * 0.2 + Math.sin(p * 9) * 5);
+    // Sparkle trail behind it.
+    g.globalCompositeOperation = 'lighter';
+    for (let i = 1; i <= 6; i++) {
+      g.globalAlpha = 0.5 - i * 0.07;
+      g.drawImage(glowSprite('#ffe066'), x - i * 5 - 3, y + 6 + Math.sin(t * 6 + i) * 2 - 3, 6, 6);
+    }
+    g.globalCompositeOperation = 'source-over';
+    g.globalAlpha = 1;
+    g.drawImage(spr, x, y);
+    this.targets.push({ kind: 'sleigh', x, y, w: spr.width, h: spr.height });
+  }
+
+  private drawLumi(v: View, left: number) {
+    const { g, t } = v;
+    const spr = lumiSprite();
+    const age = LUMI_SEC - left;
+    const fade = Math.min(1, age / 0.6, left / 0.6);
+    const x = Math.round(this.w / 2 + Math.sin(t * 0.9) * this.w * 0.3 - spr.width / 2);
+    const y = Math.round(this.h * 0.34 + Math.sin(t * 1.7) * this.h * 0.07 - spr.height / 2);
+    g.globalCompositeOperation = 'lighter';
+    g.globalAlpha = fade * (0.7 + 0.3 * Math.sin(t * 5));
+    g.drawImage(glowSprite('#fff3b0'), x - 10, y - 10, spr.width + 20, spr.height + 20);
+    g.globalCompositeOperation = 'source-over';
+    g.globalAlpha = fade;
+    g.drawImage(spr, x, y + Math.round(Math.sin(t * 4)));
+    g.globalAlpha = 1;
+    this.targets.push({ kind: 'lumi', x, y, w: spr.width, h: spr.height });
   }
 
   /** Current view numbers, for debugging and tests in the browser. */
@@ -232,10 +325,11 @@ export class World {
     g.globalAlpha = 1;
   }
 
-  private drawSnow(v: View, dt: number) {
+  private drawSnow(v: View, dt: number, fx: WorldFx) {
     const { g } = v;
-    g.fillStyle = '#e8eeff';
-    for (const f of this.flakes) {
+    const n = fx.snowing ? this.flakes.length : Math.ceil(this.flakes.length / 3);
+    for (let i = 0; i < n; i++) {
+      const f = this.flakes[i];
       f.y += f.v * dt;
       f.x += Math.sin(v.t * 0.8 + f.ph) * 0.12;
       if (f.y > this.h) {
@@ -243,6 +337,8 @@ export class World {
         f.x = Math.random() * this.w;
       }
       g.globalAlpha = 0.35 + 0.3 * (f.v / 13);
+      // Prism: every few flakes glints in a rainbow color.
+      g.fillStyle = fx.prism && i % 5 === 0 && Math.sin(v.t * 3 + f.ph) > 0.3 ? PRISM_COLORS[i % PRISM_COLORS.length] : '#e8eeff';
       g.fillRect(Math.round(f.x), Math.round(f.y), 1, 1);
     }
     g.globalAlpha = 1;

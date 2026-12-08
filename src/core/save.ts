@@ -1,4 +1,4 @@
-import { newState, type GameState } from './state';
+import { newState, type FxState, type GameState } from './state';
 
 export const SAVE_KEY = 'merry-light-save';
 export const SAVE_VERSION = 2;
@@ -36,11 +36,18 @@ export function deserialize(json: string, now = Date.now()): GameState | null {
     if (!raw || typeof raw.version !== 'number' || typeof raw.state !== 'object') return null;
     const { state } = migrate(raw);
     const base = newState(now);
+    const fx = (state.fx ?? {}) as Partial<FxState>;
     return {
       ...base,
       ...state,
       cards: { ...(state.cards as Record<string, number>) },
       draft: { ...base.draft, ...(state.draft as object) },
+      fx: {
+        ...base.fx,
+        ...fx,
+        buffs: { ...fx.buffs },
+        power: { ...base.fx.power, ...fx.power },
+      },
     } as GameState;
   } catch {
     return null;

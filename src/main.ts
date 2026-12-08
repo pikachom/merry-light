@@ -1,7 +1,10 @@
 import './style.css';
 import font11 from 'galmuri/dist/Galmuri11.woff2?url';
 import font11b from 'galmuri/dist/Galmuri11-Bold.woff2?url';
+import { Sound } from './audio/sound';
+import { loadGame } from './core/save';
 import { startApp } from './ui/app';
+import { showIntro } from './ui/intro';
 
 async function boot() {
   try {
@@ -10,7 +13,14 @@ async function boot() {
   } catch {
     /* fall back to system font */
   }
-  startApp(document.getElementById('app')!);
+  const root = document.getElementById('app')!;
+  const saved = loadGame();
+  const sound = new Sound();
+  // Nothing runs until the start tap: that tap also unlocks audio (phones only allow it inside a gesture).
+  showIntro(root, saved !== null, () => {
+    sound.unlock();
+    startApp(root, sound, saved);
+  });
   if ('serviceWorker' in navigator && import.meta.env.PROD) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }

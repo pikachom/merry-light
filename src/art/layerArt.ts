@@ -440,6 +440,9 @@ export function layerAlpha(size: number, span: number, shortSide: number): numbe
 const FEATHER = 0.12;
 /** Brightness of a layer nobody has lit yet; it brightens to full as its lights are connected. */
 const UNLIT_BRIGHTNESS = 0.45;
+/** Screen pixels per image pixel outside which layer art is drawn smoothed. */
+const SMOOTH_ABOVE = 1.6;
+const SMOOTH_BELOW = 0.8;
 
 interface LayerImage {
   lit: HTMLCanvasElement;
@@ -507,6 +510,11 @@ function layerImage(layer: LayerDef): LayerImage | null {
   return null;
 }
 
+/** Start loading every layer image now (the title screen calls this, so zooming out never shows a placeholder). */
+export function preloadLayerArt() {
+  for (const l of LAYERS) layerImage(l);
+}
+
 /** Draw one layer's art. `fill` (0..1) is how much of the layer the player has lit; it brightens the layer. */
 export function drawLayer(v: View, layer: LayerDef, alpha: number, fill: number) {
   if (alpha <= 0.01) return;
@@ -517,11 +525,16 @@ export function drawLayer(v: View, layer: LayerDef, alpha: number, fill: number)
     const x = Math.round(v.cx - size / 2);
     const y = Math.round(v.cy - size / 2);
     const s = Math.round(size);
+    // Smooth the art when it is magnified or shrunk a lot: the screen's own pixel grid keeps it crisp,
+    // instead of blocks several screen pixels wide (or shimmering dropped pixels when far away).
+    const m = s / img.lit.width;
+    g.imageSmoothingEnabled = m > SMOOTH_ABOVE || m < SMOOTH_BELOW;
     g.globalAlpha = alpha;
     g.drawImage(img.dark, x, y, s, s);
     g.globalAlpha = alpha * fill;
     if (fill > 0) g.drawImage(img.lit, x, y, s, s);
     g.globalAlpha = 1;
+    g.imageSmoothingEnabled = false;
     return;
   }
   const art = artFor(layer.id);

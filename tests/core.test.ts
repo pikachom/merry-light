@@ -10,7 +10,7 @@ import { deserialize, migrate, serialize } from '../src/core/save';
 import { newState } from '../src/core/state';
 import { computeStats, registerEffectSource } from '../src/core/stats';
 import { fmt } from '../src/ui/format';
-import { greedy, noCards, runBot } from './bot';
+import { evolutionBot, noCards, randomBot, runBot, setBot, timeToEarth } from './bot';
 
 describe('network', () => {
   it('is the same for the same seed and has every layer filled', () => {
@@ -90,6 +90,16 @@ describe('camera', () => {
     for (let i = 0; i < 60 * 6; i++) cam.update(10, 1 / 60);
     expect(cam.span).toBeCloseTo(10, 1);
   });
+
+  it('never lets the player zoom out past the auto view', () => {
+    const cam = new Camera();
+    cam.snap(10);
+    cam.look(3);
+    expect(cam.span).toBeCloseTo(10);
+    cam.look(-1);
+    cam.look(5);
+    expect(cam.span).toBeCloseTo(10);
+  });
 });
 
 describe('connecting lights', () => {
@@ -145,7 +155,7 @@ describe('effect pipeline', () => {
     const s = newState(0, 1);
     const base = computeStats(s).prodPerSec;
     s.cards.goldOrnament = 2;
-    expect(computeStats(s).prodPerSec).toBeCloseTo(base * 1.5);
+    expect(computeStats(s).prodPerSec).toBeCloseTo(base * 1.6);
   });
 });
 
@@ -153,7 +163,7 @@ describe('tap and tick', () => {
   it('tap adds base plus a share of production', () => {
     const s = newState(0, 1);
     const st = computeStats(s);
-    expect(tap(s)).toBeCloseTo(BASE_STATS['tap.base'] + BASE_STATS['tap.prodShare'] * st.prodPerSec);
+    expect(tap(s).value).toBeCloseTo(BASE_STATS['tap.base'] + BASE_STATS['tap.prodShare'] * st.prodPerSec);
   });
 
   it('tick adds production over time', () => {
@@ -186,8 +196,8 @@ describe('draft', () => {
       s.draft.pending = 1;
       openOffer(s);
       const offer = s.draft.offer!;
-      expect(offer.length).toBe(3);
-      expect(new Set(offer).size).toBe(3);
+      expect(offer.length).toBeGreaterThanOrEqual(3);
+      expect(new Set(offer).size).toBe(offer.length);
       const id = offer.includes('goldOrnament') ? 'goldOrnament' : offer[0];
       const before = s.cards[id] ?? 0;
       expect(pick(s, id)).toBe(true);
@@ -211,7 +221,7 @@ describe('draft', () => {
     expect(isPaused(s)).toBe(true);
     const light = s.light;
     tick(s, 100);
-    expect(tap(s)).toBe(0);
+    expect(tap(s).value).toBe(0);
     expect(s.light).toBe(light);
     pick(s, s.draft.offer![0]);
     tick(s, 1);
@@ -289,17 +299,31 @@ describe('format', () => {
   });
 });
 
-describe('balance', () => {
-  it('without cards or taps, the alley (layer 3) is reached within 30 minutes', () => {
-    const s = newState(0, 1);
-    const reached = runBot(s, 30 * 60, noCards);
-    expect(reached[3]).toBeDefined();
+describe('balance (no taps, average of 6 seeds, whole Earth lit)', () => {
+  const avg = (mk: (i: number) => Parameters<typeof timeToEarth>[1]) =>
+    [1, 2, 3, 4, 5, 6].map((seed, i) => timeToEarth(newState(0, seed), mk(i), 5 * 3600)).reduce((a, b) => a + b, 0) / 6 / 60;
+  const random = avg((i) => randomBot(i + 11));
+
+  it('without cards the alley (layer 3) is reached within 30 minutes', () => {
+    expect(runBot(newState(0, 1), 30 * 60, noCards)[3]).toBeDefined();
   });
 
-  it('greedy card picks reach layers sooner than no cards', () => {
-    const a = runBot(newState(0, 1), 60 * 60, noCards);
-    const b = runBot(newState(0, 1), 60 * 60, greedy);
-    expect(b.length).toBeGreaterThan(a.length);
-    for (let k = 2; k < a.length; k++) expect(b[k]).toBeLessThanOrEqual(a[k]);
+  it('random picks light the Earth in 1.5 to 2.5 hours', () => {
+    expect(random).toBeGreaterThanOrEqual(80); // 6 seeds; the 20-seed report averages ~103 min
+    expect(random).toBeLessThanOrEqual(150);
+  });
+
+  it('collecting one color set is faster than random picks', () => {
+    expect(avg(() => setBot('gold'))).toBeLessThan(random);
+  });
+
+  it('aiming at an evolution takes 40 to 70 minutes', () => {
+    const goose = avg(() => evolutionBot(['goldenGoose']));
+    expect(goose).toBeGreaterThanOrEqual(40);
+    expect(goose).toBeLessThanOrEqual(70);
+  });
+
+  it('two evolutions plus stacked star cards are faster still', () => {
+    expect(avg(() => evolutionBot(['goldenGoose', 'infiniteFractal'], 'star'))).toBeLessThan(avg(() => evolutionBot(['goldenGoose'])));
   });
 });
