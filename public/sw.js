@@ -1,5 +1,5 @@
 // Cache-first service worker: precaches the shell, then caches hashed assets at runtime.
-const CACHE = 'merry-light-v3';
+const CACHE = 'merry-light-v4';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -27,11 +27,13 @@ self.addEventListener('fetch', (e) => {
     );
     return;
   }
+  // Right after a deploy the host can answer a not-yet-propagated asset with the HTML page (200), and the
+  // browser's HTTP cache may keep that answer. Never use or store an HTML page for an asset: refetch past the
+  // HTTP cache instead, or the player is stuck with a broken stylesheet or script.
+  const isHtml = (res) => (res.headers.get('content-type') || '').startsWith('text/html');
   e.respondWith(
-    caches.match(req).then((hit) => hit || fetch(req).then((res) => {
-      // Right after a deploy the host can answer a not-yet-propagated asset with the HTML page (200):
-      // never keep that, or the player is stuck with a broken stylesheet or script.
-      if (res.ok && !(res.headers.get('content-type') ?? '').startsWith('text/html')) {
+    caches.match(req).then((hit) => hit || fetch(req).then((res) => (isHtml(res) ? fetch(req, { cache: 'reload' }) : res)).then((res) => {
+      if (res.ok && !isHtml(res)) {
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put(req, copy));
       }
