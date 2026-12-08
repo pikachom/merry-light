@@ -1,5 +1,5 @@
 // Cache-first service worker: precaches the shell, then caches hashed assets at runtime.
-const CACHE = 'merry-light-v2';
+const CACHE = 'merry-light-v3';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -29,7 +29,9 @@ self.addEventListener('fetch', (e) => {
   }
   e.respondWith(
     caches.match(req).then((hit) => hit || fetch(req).then((res) => {
-      if (res.ok) {
+      // Right after a deploy the host can answer a not-yet-propagated asset with the HTML page (200):
+      // never keep that, or the player is stuck with a broken stylesheet or script.
+      if (res.ok && !(res.headers.get('content-type') ?? '').startsWith('text/html')) {
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put(req, copy));
       }
