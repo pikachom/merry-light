@@ -1,101 +1,78 @@
-// Excitement gauge and card picks. Earned light fills the gauge; each full gauge is one pending pick.
-// While an offer is open the game is paused (see economy.isPaused).
-// Offers (docs/cards.md §6): weighted by rarity, cards sharing a color or tag with an owned card weigh more,
-// at most one curse per offer, and once both materials of an evolution reach EVOLVE_LEVEL one slot is that evolution.
+// Excitement gauge and card picks (docs/cards.md v2 §6). Earned light fills the gauge; each full gauge is one
+// pending pick. While an offer or an upgrade roulette is open the game is paused (see economy.isPaused).
+// A new card joins with zero branch points; an owned card picked again opens its upgrade roulette.
 
 import { CARDS, CARD_BY_ID, EVOLUTIONS, RARITY_WEIGHT, type CardDef } from '../data/cards';
-import { CURSES_LOCKED, EVOLVE_LEVEL, EVOLVE_WEIGHT, GAUGE_GROWTH, GAUGE_MIN_MULT, GAUGE_SECONDS, MAX_CARD_LEVEL, SYNERGY_WEIGHT } from '../data/tuning';
-import { gain } from './economy';
-import { rand } from './rng';
+import { DRAFT_CHOICES, EVO_PARTNER, GAUGE_FIRST_SEC, GAUGE_GROWTH, GAUGE_MAX_SEC, GAUGE_STEP_SEC, SAME_COLOR } from '../data/tuning';
+import { roll } from './field';
+import { canUpgrade, rouletteCells } from './roulette';
 import { emit } from './signals';
 import type { GameState } from './state';
-import { computeStats, type Stats } from './stats';
+import { awake, baseProd } from './stats';
 
-/** Light needed to fill the gauge now: the base target scaled by cards (never below GAUGE_MIN_MULT). */
-export function gaugeGoal(s: GameState, stats: Stats = computeStats(s)): number {
-  return s.draft.target * Math.max(GAUGE_MIN_MULT, stats.gaugeMult);
+/** Seconds of recent earnings the next gauge asks for. */
+export function gaugeSeconds(picks: number): number {
+  return Math.min(GAUGE_MAX_SEC, GAUGE_FIRST_SEC + GAUGE_STEP_SEC * picks);
 }
 
 export function addGauge(s: GameState, amount: number) {
   const d = s.draft;
   d.gauge += amount;
-  // Cheap check first: the goal can never be below this.
-  if (d.gauge < d.target * GAUGE_MIN_MULT) return;
-  let stats = computeStats(s);
-  let goal = gaugeGoal(s, stats);
-  while (d.gauge >= goal) {
-    d.gauge -= goal;
-    d.target = Math.max(d.target * GAUGE_GROWTH, stats.prodPerSec * GAUGE_SECONDS);
+  if (d.gauge < d.target) return;
+  // The recent earning rate, never taken below base production (the average starts at zero).
+  const rate = Math.max(d.earnRate, baseProd(s));
+  while (d.gauge >= d.target) {
+    d.gauge -= d.target;
     d.pending += 1;
-    goal = gaugeGoal(s, stats);
+    d.target = Math.max(d.target * GAUGE_GROWTH, rate * gaugeSeconds(d.picks + d.pending));
   }
 }
 
-/** Evolutions taken: their materials can no longer level up. */
-function merged(s: GameState): Set<string> {
-  const out = new Set<string>();
-  for (const e of EVOLUTIONS) if ((s.cards[e.id] ?? 0) > 0) e.from!.forEach((id) => out.add(id));
-  return out;
+/** Track the recent earning rate (called every tick with the tick's length). */
+export function measureEarnings(s: GameState, dt: number) {
+  const d = s.draft;
+  if (dt <= 0) return;
+  const earned = s.runLight - d.lastRun;
+  d.lastRun = s.runLight;
+  d.earnRate += (earned / dt - d.earnRate) * Math.min(1, dt / 20);
 }
 
-/** Cards that can still be offered in the normal slots (not maxed, not merged into an evolution). */
+/** Cards that can be offered: not owned, or owned and still upgradable. */
 export function available(s: GameState): CardDef[] {
-  const gone = merged(s);
-  return CARDS.filter(
-    (c) => !(CURSES_LOCKED && c.rarity === 'curse') && !gone.has(c.id) && (s.cards[c.id] ?? 0) < MAX_CARD_LEVEL,
-  );
+  return CARDS.filter((c) => !s.cards[c.id] || canUpgrade(s.cards[c.id]));
 }
 
-/** Evolutions whose two materials are both at EVOLVE_LEVEL or higher and that are not taken yet. */
+/** Evolutions whose two materials are both awakened and that are not taken yet. */
 export function readyEvolutions(s: GameState): CardDef[] {
-  return EVOLUTIONS.filter((e) => !(s.cards[e.id] > 0) && e.from!.every((id) => (s.cards[id] ?? 0) >= EVOLVE_LEVEL));
-}
-
-function draw(s: GameState): number {
-  const [v, next] = rand(s.rng);
-  s.rng = next;
-  return v;
+  return EVOLUTIONS.filter((e) => !s.cards[e.id] && e.from!.every((id) => awake(s, id)));
 }
 
 /**
- * Offer weight: rarity, times SYNERGY_WEIGHT when it shares a color or tag with an owned card,
- * times EVOLVE_WEIGHT when it is half of an evolution not taken yet and either half is owned.
+ * Offer weight: rarity, ×SAME_COLOR when a card of its color is owned (not counting itself),
+ * ×EVO_PARTNER when it is half of an evolution not taken yet whose other half is owned.
  */
 export function offerWeight(s: GameState, c: CardDef): number {
-  const owned = Object.keys(s.cards)
-    .filter((id) => s.cards[id] > 0)
-    .map((id) => CARD_BY_ID[id])
-    .filter(Boolean);
-  const synergy = owned.some((o) => o.id !== c.id && (o.color === c.color || o.tags.some((t) => c.tags.includes(t))));
-  const aimed = EVOLUTIONS.some(
-    (e) => !(s.cards[e.id] > 0) && e.from!.includes(c.id) && e.from!.some((id) => (s.cards[id] ?? 0) > 0),
-  );
-  return RARITY_WEIGHT[c.rarity] * (synergy ? SYNERGY_WEIGHT : 1) * (aimed ? EVOLVE_WEIGHT : 1);
+  const owned = Object.keys(s.cards).filter((id) => id !== c.id);
+  const color = owned.some((id) => CARD_BY_ID[id]?.color === c.color);
+  const partner = EVOLUTIONS.some((e) => !s.cards[e.id] && e.from!.includes(c.id) && e.from!.some((id) => id !== c.id && s.cards[id]));
+  return RARITY_WEIGHT[c.rarity] * (color ? SAME_COLOR : 1) * (partner ? EVO_PARTNER : 1);
 }
 
-/** Open the next offer if a pick is pending. */
+/** Open the next offer if a pick is pending (and nothing else is open). */
 export function openOffer(s: GameState) {
   const d = s.draft;
-  if (d.offer || d.pending <= 0) return;
-  let count = computeStats(s).draftChoices;
-  if (d.extraCharges > 0) {
-    d.extraCharges -= 1;
-    count += 1;
-  }
+  if (d.offer || d.roulette || d.pending <= 0) return;
   const offer: string[] = [];
   const evo = readyEvolutions(s)[0];
   if (evo) offer.push(evo.id);
-  let pool = available(s);
-  while (offer.length < count && pool.length) {
+  const pool = available(s);
+  while (offer.length < DRAFT_CHOICES && pool.length) {
     const weights = pool.map((c) => offerWeight(s, c));
-    const total = weights.reduce((t, w) => t + w, 0);
-    let r = draw(s) * total;
+    let r = roll(s) * weights.reduce((t, w) => t + w, 0);
     let i = 0;
     while (r >= weights[i] && i < pool.length - 1) r -= weights[i++];
-    const card = pool[i];
-    offer.push(card.id);
+    offer.push(pool[i].id);
     pool.splice(i, 1);
-    if (card.rarity === 'curse') pool = pool.filter((c) => c.rarity !== 'curse');
   }
   if (offer.length) {
     d.offer = offer;
@@ -109,17 +86,17 @@ export function pick(s: GameState, id: string): boolean {
   if (!d.offer?.includes(id)) return false;
   const def = CARD_BY_ID[id];
   const evolution = !!def.from;
-  const level = evolution ? 1 : (s.cards[id] ?? 0) + 1;
-  s.cards[id] = level;
-  def.onPick?.(s, level);
   d.offer = null;
   d.pending -= 1;
   d.picks += 1;
-  emit({ type: 'pick', id, evolution });
-  const stats = computeStats(s);
-  if (stats.draftBonusSec > 0) gain(s, stats.steadyProd * stats.draftBonusSec, false);
-  // Santa's workshop: sometimes one more pick right away.
-  if (stats.draftExtraChance > 0 && draw(s) < stats.draftExtraChance) d.pending += 1;
-  openOffer(s);
+  const owned = s.cards[id];
+  if (owned && !evolution) {
+    d.roulette = { card: id, cells: rouletteCells(owned) };
+    emit({ type: 'roulette', id });
+  } else {
+    s.cards[id] = { a: 0, b: 0, c: 0 };
+    emit({ type: 'pick', id, evolution });
+    openOffer(s);
+  }
   return true;
 }

@@ -1,64 +1,81 @@
-// The power grid, in play only once a blue card is owned.
-// Demand above capacity heats the grid; a full heat meter blows the fuse: a blackout that stops (part of)
-// production. When the lights come back the battery pays back what it saved and the gamble burst starts.
-// Blackout festival: a planned blackout every FESTIVAL_EVERY seconds.
+// The power grid (blue cards, docs/cards.md v2 §2): heat builds up; holding the fuse box cools it.
+// A full meter blows the fuse: a blackout stops sparkles and idle production until it ends or is restored.
 
-import { COOL_SEC, FESTIVAL_EVERY, GAMBLE_SEC, HEAT_SEC } from '../data/tuning';
+import { HEAT_FILL_SEC, VENT_SEC } from '../data/tuning';
 import { gain } from './economy';
+import { harvestAll, spawnOrder } from './field';
 import { emit } from './signals';
 import type { GameState } from './state';
-import type { Stats } from './stats';
+import { awake, br, computeStats, owns, powerOn, pts, type Stats } from './stats';
 
-export function stepPower(s: GameState, dt: number, stats: Stats) {
-  const p = s.fx.power;
-  const pw = stats.power;
-  if (!pw.active) {
-    p.heat = 0;
-    p.out = 0;
-    p.stored = 0;
-    return;
-  }
-  if (p.out > 0) {
-    // What the blackout costs, partly saved by the battery.
-    const lost = stats.steadyProd * (1 - pw.keep) * dt;
-    p.stored += lost * pw.battery;
-    p.out -= dt;
-    if (p.out <= 0) restore(s, stats);
-    return;
-  }
-  const load = pw.capacity > 0 ? pw.demand / pw.capacity : 0;
-  p.heat = load > 1 ? p.heat + ((load - 1) * dt) / HEAT_SEC : Math.max(0, p.heat - dt / COOL_SEC);
-  if (pw.festival) {
-    p.cycle += dt;
-    if (p.cycle >= FESTIVAL_EVERY) {
-      p.cycle = 0;
-      blackout(s, stats);
-      return;
-    }
-  }
-  if (p.heat >= 1) blackout(s, stats);
+/** Heat speed: overload runs hot, its B branch cools it. */
+export function heatSpeed(s: GameState): number {
+  return owns(s, 'overload') ? 1.5 * Math.max(0.3, 1 - 0.15 * br(s, 'overload', 'b')) : 1;
 }
 
-export function blackout(s: GameState, stats: Stats) {
-  const p = s.fx.power;
-  p.heat = 0;
-  p.out = stats.power.duration;
-  p.stored = 0;
+export function stepPower(s: GameState, dt: number, st: Stats) {
+  const fx = s.fx;
+  if (!st.power) {
+    fx.heat = 0;
+    fx.out = 0;
+    return;
+  }
+  if (fx.out > 0) {
+    fx.out -= dt;
+    if (fx.out <= 0) endBlackout(s, false);
+    return;
+  }
+  fx.heat += (dt / HEAT_FILL_SEC) * heatSpeed(s);
+  if (fx.heat >= 1) blackout(s, st);
+}
+
+/** Holding the fuse box: after VENT_SEC the heat drops to zero. Returns true when it vented. */
+export function vent(s: GameState, dt: number): boolean {
+  const fx = s.fx;
+  if (!powerOn(s) || fx.out > 0) return false;
+  fx.vent += dt;
+  if (fx.vent < VENT_SEC) return false;
+  fx.vent = 0;
+  fx.heat = 0;
+  const c = br(s, 'overload', 'c');
+  if (c > 0) {
+    const st = computeStats(s);
+    gain(s, st.P * 5 * c * st.allMult);
+  }
+  emit({ type: 'vent' });
+  return true;
+}
+
+export function releaseVent(s: GameState) {
+  s.fx.vent = 0;
+}
+
+export function blackout(s: GameState, st: Stats) {
+  const fx = s.fx;
+  fx.out = st.blackoutSec;
+  fx.heat = 0;
+  fx.vent = 0;
+  fx.order = 1;
+  const r = pts(s, 'restore');
+  if (r) spawnOrder(s, Math.max(2, 4 - r.a));
   emit({ type: 'blackout' });
 }
 
-/** Lights back on: pay the battery, start the gamble burst. */
-export function restore(s: GameState, stats: Stats) {
-  const p = s.fx.power;
-  p.out = 0;
-  const paid = p.stored;
-  p.stored = 0;
-  if (paid > 0) gain(s, paid);
-  if (stats.power.gambleMult > 1) s.fx.buffs.gamble = GAMBLE_SEC;
-  emit({ type: 'restore', paid });
-}
-
-/** 0..1 load for the HUD (1 = at capacity). */
-export function powerLoad(stats: Stats) {
-  return stats.power.capacity > 0 ? stats.power.demand / stats.power.capacity : 0;
+/** The lights come back: on their own (`fixed` false) or restored in order (restore card). */
+export function endBlackout(s: GameState, fixed: boolean) {
+  const fx = s.fx;
+  fx.out = 0;
+  s.field.targets = s.field.targets.filter((t) => t.kind !== 'order');
+  const r = pts(s, 'restore');
+  if (fixed && r) {
+    fx.buffs.burst = 10 + 5 * r.c;
+    emit({ type: 'buff', id: 'burst' });
+    if (awake(s, 'restore')) harvestAll(s);
+  }
+  const g = pts(s, 'gamble');
+  if (g) {
+    fx.buffs.festival = (15 + 3 * g.b) * (owns(s, 'festival') ? 2 : 1);
+    emit({ type: 'buff', id: 'festival' });
+  }
+  emit({ type: 'restore', fixed });
 }

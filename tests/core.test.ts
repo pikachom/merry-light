@@ -1,16 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { Camera, autoSpan } from '../src/art/camera';
-import { CARDS } from '../src/data/cards';
 import { LAYERS } from '../src/data/layers';
-import { BASE_STATS, COST_GROWTH, GAUGE_GROWTH, GAUGE_SECONDS, GAUGE_START } from '../src/data/tuning';
+import { COST_GROWTH, GAUGE_START, IDLE_SHARE, OFFLINE_MAX_HOURS, OFFLINE_RATE } from '../src/data/tuning';
 import { addGauge, openOffer, pick } from '../src/core/draft';
-import { connect, gain, isPaused, nextCost, offlineGain, tap, tick } from '../src/core/economy';
+import { connect, isPaused, nextCost, offlineGain, tick } from '../src/core/economy';
 import { LAYER_START, TOTAL_LIGHTS, buildNetwork, layerProgress } from '../src/core/network';
-import { deserialize, migrate, serialize } from '../src/core/save';
+import { deserialize, migrate, serialize, REFUND_MAX } from '../src/core/save';
 import { newState } from '../src/core/state';
-import { computeStats, registerEffectSource } from '../src/core/stats';
+import { baseProd, computeStats } from '../src/core/stats';
 import { fmt } from '../src/ui/format';
-import { evolutionBot, noCards, randomBot, runBot, setBot, timeToEarth } from './bot';
+import { CASUAL, IDLE, SKILLED, colorBot, evolutionBot, randomBot, timeToEarth } from './bot';
 
 describe('network', () => {
   it('is the same for the same seed and has every layer filled', () => {
@@ -105,188 +104,155 @@ describe('camera', () => {
 describe('connecting lights', () => {
   it('connects automatically when the next light is affordable and charges for it', () => {
     const s = newState(0, 1);
-    const cost = nextCost(s);
-    expect(cost).toBeCloseTo(LAYERS[0].cost * COST_GROWTH);
-    s.light = cost - 0.01;
-    expect(connect(s)).toBe(0);
-    s.light = cost + 1;
+    s.light = LAYERS[0].cost * 1.5;
     expect(connect(s)).toBe(1);
     expect(s.lit).toBe(2);
-    expect(s.light).toBeCloseTo(1);
-  });
-
-  it('branch chance adds free lights', () => {
-    const plain = newState(0, 1);
-    const branchy = newState(0, 1);
-    const off = registerEffectSource((st) => (st === branchy ? [{ stat: 'branch.chance', op: 'add', value: 1 }] : []));
-    plain.light = branchy.light = 1e4;
-    connect(plain);
-    connect(branchy);
-    off();
-    expect(branchy.lit).toBeGreaterThan(plain.lit);
+    // The first bulb comes lit, so the first paid light is the second of its layer.
+    expect(s.light).toBeCloseTo(LAYERS[0].cost * (1.5 - COST_GROWTH));
+    expect(nextCost(s)).toBeCloseTo(LAYERS[0].cost * COST_GROWTH ** 2);
   });
 
   it('stops at the last light', () => {
     const s = newState(0, 1);
     s.lit = TOTAL_LIGHTS;
     s.light = 1e300;
-    expect(nextCost(s)).toBe(Infinity);
     expect(connect(s)).toBe(0);
+    expect(nextCost(s)).toBe(Infinity);
   });
 
   it('produces by lights per layer', () => {
     const s = newState(0, 1);
-    s.lit = LAYER_START[1] + 2;
-    expect(computeStats(s).prodPerSec).toBeCloseTo(LAYERS[0].nodes * LAYERS[0].prod + 2 * LAYERS[1].prod);
+    s.lit = LAYER_START[2] + 3;
+    expect(baseProd(s)).toBeCloseTo(LAYERS[0].nodes * LAYERS[0].prod + LAYERS[1].nodes * LAYERS[1].prod + 3 * LAYERS[2].prod);
   });
 });
 
-describe('effect pipeline', () => {
-  it('applies a newly registered source to production', () => {
+describe('idle production (play-centric)', () => {
+  it('is only IDLE_SHARE of base production', () => {
     const s = newState(0, 1);
-    const base = computeStats(s).prodPerSec;
-    const off = registerEffectSource(() => [{ stat: 'prod.all', op: 'mul', value: 2 }]);
-    expect(computeStats(s).prodPerSec).toBeCloseTo(base * 2);
-    off();
-    expect(computeStats(s).prodPerSec).toBeCloseTo(base);
+    s.lit = 20;
+    const before = s.runLight;
+    s.field.targets = [];
+    s.field.sparkleIn = 1e9; // nothing spawns, nothing is tapped
+    s.field.flickerIn = 1e9;
+    tick(s, 10);
+    expect(s.runLight - before).toBeCloseTo(baseProd(s) * IDLE_SHARE * 10, 3);
   });
 
-  it('applies owned card levels', () => {
+  it('offline pays OFFLINE_RATE of idle production, capped', () => {
     const s = newState(0, 1);
-    const base = computeStats(s).prodPerSec;
-    s.cards.goldOrnament = 2;
-    expect(computeStats(s).prodPerSec).toBeCloseTo(base * 1.6);
-  });
-});
-
-describe('tap and tick', () => {
-  it('tap adds base plus a share of production', () => {
-    const s = newState(0, 1);
+    s.lit = 20;
     const st = computeStats(s);
-    expect(tap(s).value).toBeCloseTo(BASE_STATS['tap.base'] + BASE_STATS['tap.prodShare'] * st.prodPerSec);
-  });
-
-  it('tick adds production over time', () => {
-    const s = newState(0, 1);
-    tick(s, 4);
-    expect(s.light).toBeCloseTo(LAYERS[0].prod * 4);
+    const hour = offlineGain(s, s.lastSeen + 3600_000, st);
+    expect(hour.amount).toBeCloseTo(st.idle * OFFLINE_RATE * 3600);
+    const long = offlineGain(s, s.lastSeen + 100 * 3600_000, st);
+    expect(long.seconds).toBe(OFFLINE_MAX_HOURS * 3600);
   });
 });
 
 describe('draft', () => {
   it('fills the gauge into pending picks and raises the target', () => {
     const s = newState(0, 1);
-    addGauge(s, GAUGE_START + 1);
+    addGauge(s, GAUGE_START);
     expect(s.draft.pending).toBe(1);
-    expect(s.draft.gauge).toBeCloseTo(1);
-    expect(s.draft.target).toBeCloseTo(Math.max(GAUGE_START * GAUGE_GROWTH, computeStats(s).prodPerSec * GAUGE_SECONDS));
+    expect(s.draft.target).toBeGreaterThan(GAUGE_START);
   });
 
-  it('paces later targets by production', () => {
+  it('paces later goals by the recent earning rate', () => {
     const s = newState(0, 1);
-    s.lit = LAYER_START[4];
-    s.draft.target = 1;
-    addGauge(s, 1);
-    expect(s.draft.target).toBeCloseTo(computeStats(s).prodPerSec * GAUGE_SECONDS);
+    s.draft.picks = 10;
+    s.draft.earnRate = 1000;
+    addGauge(s, GAUGE_START);
+    expect(s.draft.target).toBeGreaterThanOrEqual(1000 * 150);
   });
 
-  it('offers distinct cards and levels up on repeat picks', () => {
+  it('offers distinct cards; a new card joins at zero points, an owned one opens the roulette', () => {
     const s = newState(0, 3);
-    for (let round = 0; round < 12; round++) {
-      s.draft.pending = 1;
-      openOffer(s);
-      const offer = s.draft.offer!;
-      expect(offer.length).toBeGreaterThanOrEqual(3);
-      expect(new Set(offer).size).toBe(offer.length);
-      const id = offer.includes('goldOrnament') ? 'goldOrnament' : offer[0];
-      const before = s.cards[id] ?? 0;
-      expect(pick(s, id)).toBe(true);
-      expect(s.cards[id]).toBe(before + 1);
-    }
-    expect(Math.max(...Object.values(s.cards))).toBeGreaterThan(1);
+    s.draft.pending = 2;
+    openOffer(s);
+    const offer = s.draft.offer!;
+    expect(new Set(offer).size).toBe(offer.length);
+    expect(offer.length).toBe(3);
+    const id = offer[0];
+    pick(s, id);
+    expect(s.cards[id]).toEqual({ a: 0, b: 0, c: 0 });
+    s.draft.offer = [id, ...s.draft.offer!.filter((x) => x !== id)].slice(0, 3);
+    pick(s, id);
+    expect(s.draft.roulette?.card).toBe(id);
+    expect(isPaused(s)).toBe(true);
   });
 
   it('refuses a card that was not offered', () => {
-    const s = newState(0, 3);
+    const s = newState(0, 1);
     s.draft.pending = 1;
     openOffer(s);
-    const missing = CARDS.find((c) => !s.draft.offer!.includes(c.id))!;
-    expect(pick(s, missing.id)).toBe(false);
+    expect(pick(s, 'nope')).toBe(false);
   });
 
   it('pauses time while an offer is open', () => {
     const s = newState(0, 1);
     s.draft.pending = 1;
     openOffer(s);
-    expect(isPaused(s)).toBe(true);
-    const light = s.light;
-    tick(s, 100);
-    expect(tap(s).value).toBe(0);
-    expect(s.light).toBe(light);
-    pick(s, s.draft.offer![0]);
-    tick(s, 1);
-    expect(s.light).toBeGreaterThan(light);
-  });
-
-  it('gift box adds a fourth card to the next offer', () => {
-    const s = newState(0, 1);
-    s.draft.pending = 2;
-    s.draft.offer = ['giftBox'];
-    pick(s, 'giftBox');
-    expect(s.draft.offer!.length).toBe(4);
-  });
-
-  it('card bonuses do not fill the gauge', () => {
-    const s = newState(0, 1);
-    gain(s, 1e9, false);
-    expect(s.draft.pending).toBe(0);
-    gain(s, 1e9);
-    expect(s.draft.pending).toBeGreaterThan(0);
+    const t = s.fx.time;
+    tick(s, 5);
+    expect(s.fx.time).toBe(t);
   });
 });
 
 describe('save', () => {
-  it('round-trips state', () => {
-    const s = newState(123, 9);
+  it('round-trips state, without the field', () => {
+    const s = newState(1000, 9);
     s.lit = 40;
-    s.light = 456.5;
-    s.cards = { branching: 2 };
-    s.draft.pending = 1;
-    openOffer(s);
-    expect(deserialize(serialize(s))).toEqual(s);
+    s.light = 123;
+    s.cards.chain = { a: 1, b: 2, c: 0 };
+    s.fx.chests = [0, 5];
+    s.fx.piggy = { stored: 10, age: 20 };
+    s.field.targets.push({ id: 1, kind: 'sparkle', x: 0, y: 0, rel: false, vx: 0, vy: 0, born: 0, life: 3, hp: 0, node: 0, mult: 1, pull: 0 });
+    const back = deserialize(serialize(s))!;
+    expect(back.lit).toBe(40);
+    expect(back.cards.chain).toEqual({ a: 1, b: 2, c: 0 });
+    expect(back.fx.chests).toEqual([0, 5]);
+    expect(back.fx.piggy).toEqual({ stored: 10, age: 20 });
+    expect(back.field.targets).toEqual([]);
   });
 
-  it('turns a v1 save into a fresh v2 game', () => {
-    const v1 = JSON.stringify({ version: 1, state: { stage: 3, light: 999, owned: { bulb: 40 } } });
-    const s = deserialize(v1, 77)!;
-    expect(s.lit).toBe(1);
-    expect(s.light).toBe(0);
+  it('turns a v0.3 save into v3: lights and light kept, cards refunded as picks (AC10)', () => {
+    const old = {
+      version: 2,
+      state: {
+        lit: 77,
+        light: 5000,
+        runLight: 9000,
+        seed: 4,
+        rng: 8,
+        lastSeen: 1,
+        cards: { sparkle: 3, goldenGoose: 1 },
+        draft: { gauge: 3, target: 50, pending: 1, offer: ['x'], picks: 14 },
+        fx: { time: 100, power: { heat: 2 }, combo: 4 },
+      },
+    };
+    const s = deserialize(JSON.stringify(old))!;
+    expect(s.lit).toBe(77);
+    expect(s.light).toBe(5000);
+    expect(s.seed).toBe(4);
     expect(s.cards).toEqual({});
-    expect((s as unknown as Record<string, unknown>).owned).toBeUndefined();
+    expect(s.draft.pending).toBe(REFUND_MAX);
+    expect(s.draft.offer).toBeNull();
+    expect(s.fx.chests).toEqual([]);
+    expect(Object.keys(s.fx)).not.toContain('power');
+    tick(s, 1); // still playable
   });
 
   it('runs migrations in order up to the target version', () => {
-    const out = migrate(
-      { version: 1, state: { light: 1 } },
-      { 1: (st) => ({ ...st, a: 1 }), 2: (st) => ({ ...st, b: (st.a as number) + 1 }) },
-      3,
-    );
-    expect(out).toEqual({ version: 3, state: { light: 1, a: 1, b: 2 } });
+    const seen: number[] = [];
+    const out = migrate({ version: 1, state: {} }, { 1: (x) => (seen.push(1), x), 2: (x) => (seen.push(2), x) }, 3);
+    expect(seen).toEqual([1, 2]);
+    expect(out.version).toBe(3);
   });
 
   it('rejects garbage', () => {
     expect(deserialize('nope')).toBeNull();
-    expect(deserialize('{"state":{}}')).toBeNull();
-  });
-});
-
-describe('offline', () => {
-  it('pays rate x production x elapsed, capped', () => {
-    const s = newState(0, 1);
-    s.lit = 20;
-    const st = computeStats(s);
-    expect(offlineGain(s, 3600 * 1000).amount).toBeCloseTo(st.prodPerSec * BASE_STATS['offline.rate'] * 3600);
-    expect(offlineGain(s, 100 * 3600 * 1000).seconds).toBe(BASE_STATS['offline.maxHours'] * 3600);
+    expect(deserialize('{"version":"x"}')).toBeNull();
   });
 });
 
@@ -299,31 +265,31 @@ describe('format', () => {
   });
 });
 
-describe('balance (no taps, average of 6 seeds, whole Earth lit)', () => {
-  const avg = (mk: (i: number) => Parameters<typeof timeToEarth>[1]) =>
-    [1, 2, 3, 4, 5, 6].map((seed, i) => timeToEarth(newState(0, seed), mk(i), 5 * 3600)).reduce((a, b) => a + b, 0) / 6 / 60;
-  const random = avg((i) => randomBot(i + 11));
 
-  it('without cards the alley (layer 3) is reached within 30 minutes', () => {
-    expect(runBot(newState(0, 1), 30 * 60, noCards)[3]).toBeDefined();
+// Player-model bots (docs/cards.md v2 §7). Averages of a few seeds keep this quick; the full table comes from
+// tests/balance-report.test.ts.
+describe('balance (AC9, whole Earth lit)', () => {
+  const seeds = [1, 2, 3, 4, 5, 6, 7, 8];
+  const avg = (f: (seed: number) => number) => seeds.map(f).reduce((a, b) => a + b, 0) / seeds.length / 60;
+
+  it('idle play alone does not light the Earth within 4 hours', () => {
+    expect(timeToEarth(newState(0, 1), IDLE, randomBot(1), 4 * 3600)).toBe(Infinity);
   });
 
-  it('random picks light the Earth in 1.5 to 2.5 hours', () => {
-    expect(random).toBeGreaterThanOrEqual(80); // 6 seeds; the 20-seed report averages ~103 min
-    expect(random).toBeLessThanOrEqual(150);
+  const casual = avg((sd) => timeToEarth(newState(0, sd), CASUAL, randomBot(sd + 11), 4 * 3600, sd));
+  it('casual play with random picks takes 60 to 120 minutes', () => {
+    expect(casual).toBeGreaterThanOrEqual(60);
+    expect(casual).toBeLessThanOrEqual(120);
   });
 
-  it('collecting one color set is faster than random picks', () => {
-    expect(avg(() => setBot('gold'))).toBeLessThan(random);
+  it('skilled play leaning on one color is faster than casual random play', () => {
+    const skilled = avg((sd) => timeToEarth(newState(0, sd), SKILLED, colorBot('white'), 4 * 3600, sd));
+    expect(skilled).toBeLessThan(casual);
   });
 
-  it('aiming at an evolution takes 40 to 70 minutes', () => {
-    const goose = avg(() => evolutionBot(['goldenGoose']));
-    expect(goose).toBeGreaterThanOrEqual(40);
-    expect(goose).toBeLessThanOrEqual(70);
-  });
-
-  it('two evolutions plus stacked star cards are faster still', () => {
-    expect(avg(() => evolutionBot(['goldenGoose', 'infiniteFractal'], 'star'))).toBeLessThan(avg(() => evolutionBot(['goldenGoose'])));
+  it('aiming at an evolution (and its set) can light the Earth in 25 to 40 minutes', () => {
+    const evo = avg((sd) => timeToEarth(newState(0, sd), SKILLED, evolutionBot(['sleighRoad']), 4 * 3600, sd));
+    expect(evo).toBeGreaterThanOrEqual(25);
+    expect(evo).toBeLessThanOrEqual(40);
   });
 });

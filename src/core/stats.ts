@@ -1,236 +1,148 @@
-// The one place where every bonus is combined.
-// Cards, color sets and evolutions (and later the star tree) contribute plain Effects; a stat is evaluated as
-// (base + sum of adds) * product of muls. Timed buffs and the power grid are applied on top here as well.
-//
-// Stat keys (bases for some live in data/tuning.ts BASE_STATS):
-//   prod.all          production multiplier (base 1); prod.idle multiplies only idle production (not taps)
-//   chain.rate        + production per lit light;  layer.add  + production per layer passed
-//   layer.mul         production × (1 + layer.mul) per layer passed;  giant.mult  every 10th light × this
-//   tap.mult, tap.base, tap.prodShare, tap.critChance, tap.critMult, tap.comboStep, tap.critChain, tesla
-//   rhythm.on, rhythm.window, rudolph.chance, rudolph.mult, gauge.perTap, gauge.target
-//   cost.all, branch.chance, branch.cascade, connect.bonusSec
-//   draft.bonusSec, draft.choices, draft.extraChance, interest.rate, interest.cap
-//   event.freq, event.good, snow.freq, snow.prod, snow.always, prism.rate, sleigh.freq, sleigh.reward,
-//   choir.freq, choir.duration, lumi.freq
-//   power.demand, power.capacity, blackout.duration, blackout.keep, battery.share, gamble.mult, festival,
-//   fuse.tap, fuse.bonusSec
-//   mods.boost        enlarges every add to prod.all and tap.mult (glitter)
+// The one place where production, set bonuses and timed buffs are combined into the numbers the field uses.
+// P is the base production: every lit light makes its layer's `prod` per second (dark bulbs make nothing).
+// Light comes mostly from tapping things on the field (a plain sparkle is worth P ÷ spawn rate, so catching
+// every sparkle earns about P per second); automatic production is only IDLE_SHARE of P.
 
-import { CARD_BY_ID, COLORS, type CardColor, type CardCtx, type Tag } from '../data/cards';
+import { ALL_CARDS, BRANCHES, CARD_BY_ID, COLORS, type Branch, type CardColor } from '../data/cards';
 import { LAYERS } from '../data/layers';
-import { setEffects } from '../data/sets';
-import { BASE_STATS, CHOIR_MULT, POWER_HEADROOM } from '../data/tuning';
-import { layerProgress, litPerLayer } from './network';
-import type { GameState } from './state';
+import { setBonus, type SetBonus } from '../data/sets';
+import {
+  AWAKEN_AT,
+  BLACKOUT_SEC,
+  IDLE_SHARE,
+  OFFLINE_MAX_HOURS,
+  OFFLINE_RATE,
+  SPARKLE_LIFE,
+  SPARKLE_RATE,
+  SPARKLE_YIELD,
+} from '../data/tuning';
+import { buildNetwork, layerProgress, litPerLayer } from './network';
+import type { CardPoints, GameState } from './state';
 
-export interface Effect {
-  stat: string;
-  op: 'add' | 'mul';
-  value: number;
+/** Branch points of an owned card, or null. */
+export function pts(s: GameState, id: string): CardPoints | null {
+  return s.cards[id] ?? null;
 }
 
-export type EffectSource = (s: GameState) => Effect[];
-
-/** Stats whose adds are enlarged by mods.boost. */
-const BOOSTED = new Set(['prod.all', 'tap.mult']);
-
-export class Mods {
-  private adds = new Map<string, number>();
-  private muls = new Map<string, number>();
-  private boost = 0;
-
-  constructor(effects: Effect[]) {
-    for (const e of effects) {
-      if (e.op === 'add') this.adds.set(e.stat, (this.adds.get(e.stat) ?? 0) + e.value);
-      else this.muls.set(e.stat, (this.muls.get(e.stat) ?? 1) * e.value);
-    }
-    this.boost = this.adds.get('mods.boost') ?? 0;
-  }
-
-  /** (base + adds + extra) * muls. */
-  get(stat: string, base = 0, extra = 0): number {
-    let adds = (this.adds.get(stat) ?? 0) + extra;
-    if (BOOSTED.has(stat)) adds *= 1 + this.boost;
-    return (base + adds) * (this.muls.get(stat) ?? 1);
-  }
-
-  base(stat: keyof typeof BASE_STATS, extra = 0): number {
-    return this.get(stat, BASE_STATS[stat], extra);
-  }
-
-  has(stat: string): boolean {
-    return (this.adds.get(stat) ?? 0) > 0;
-  }
+/** Points on one branch (0 when the card is not owned). */
+export function br(s: GameState, id: string, b: Branch): number {
+  return s.cards[id]?.[b] ?? 0;
 }
 
-/** Owned cards per color and per tag. */
-export function cardCtx(s: GameState): CardCtx {
-  const colors = Object.fromEntries(COLORS.map((c) => [c, 0])) as Record<CardColor, number>;
-  const tags = {} as Record<Tag, number>;
-  for (const tag of ['connect', 'tap', 'snow', 'power', 'blackout', 'carol', 'gift', 'star', 'time'] as Tag[]) tags[tag] = 0;
-  for (const [id, lv] of Object.entries(s.cards)) {
+export function owns(s: GameState, id: string): boolean {
+  return !!s.cards[id];
+}
+
+/** Some branch has reached AWAKEN_AT. */
+export function awake(s: GameState, id: string): boolean {
+  const p = s.cards[id];
+  return !!p && BRANCHES.some((b) => p[b] >= AWAKEN_AT);
+}
+
+/** Owned cards per color (evolutions count for their color). */
+export function colorCounts(s: GameState): Record<CardColor, number> {
+  const out = Object.fromEntries(COLORS.map((c) => [c, 0])) as Record<CardColor, number>;
+  for (const id of Object.keys(s.cards)) {
     const def = CARD_BY_ID[id];
-    if (!def || lv <= 0) continue;
-    colors[def.color] += 1;
-    for (const tag of def.tags) tags[tag] += 1;
+    if (def) out[def.color] += 1;
   }
-  return { colors, tags };
+  return out;
 }
 
-const cardEffects: EffectSource = (s) => {
-  const ctx = cardCtx(s);
-  return [
-    ...Object.entries(s.cards).flatMap(([id, lv]) => (lv > 0 ? (CARD_BY_ID[id]?.effects?.(lv, ctx) ?? []) : [])),
-    ...setEffects(ctx.colors),
-  ];
-};
-
-const sources: EffectSource[] = [cardEffects];
-
-/** Add an effect source; returns a function that removes it again. */
-export function registerEffectSource(src: EffectSource): () => void {
-  sources.push(src);
-  return () => {
-    const i = sources.indexOf(src);
-    if (i >= 0) sources.splice(i, 1);
-  };
-}
-
-export interface PowerStats {
-  /** True once a blue card is owned. */
-  active: boolean;
-  demand: number;
-  capacity: number;
-  duration: number;
-  /** Share of production that keeps running during a blackout. */
-  keep: number;
-  battery: number;
-  gambleMult: number;
-  festival: boolean;
-  fuseTap: boolean;
-  fuseBonusSec: number;
-}
-
-export interface EventStats {
-  freq: number;
-  good: number;
-  weights: { snow: number; sleigh: number; choir: number; lumi: number };
-  snowAlways: boolean;
-  sleighReward: number;
-  choirDuration: number;
+/** The power grid runs once any blue card is owned. */
+export function powerOn(s: GameState): boolean {
+  return ALL_CARDS.some((c) => c.color === 'blue' && s.cards[c.id]);
 }
 
 export interface Stats {
-  mods: Mods;
-  prodMult: number;
-  /** Light/sec right now (buffs and blackouts included). */
-  prodPerSec: number;
-  /** Light/sec without timed buffs or blackouts (used for offline progress). */
-  steadyProd: number;
-  /** Production that taps share in (no idle penalty, no blackout). */
-  tapProd: number;
-  tapValue: number;
-  critChance: number;
-  critMult: number;
-  critChainStep: number;
-  comboStep: number;
-  rhythm: { on: boolean; window: number };
-  rudolphChance: number;
-  gaugePerTap: number;
-  gaugeMult: number;
+  /** Base production per second (dark bulbs excluded). */
+  P: number;
+  set: SetBonus;
+  /** On every light earned from the field (gold set, rainbow, star, burst, festival). */
+  allMult: number;
+  /** On sparkle-type targets only (red 4 set, overload, ornament). */
+  sparkleMult: number;
+  /** Lumi's blessing on everything tapped while she is on screen. */
+  tapMult: number;
+  /** One plain sparkle, every multiplier included. */
+  sparkleValue: number;
+  /** Automatic production per second (0 during a blackout). */
+  idle: number;
+  /** Sparkles spawned per second, and how long each stays. */
+  rate: number;
+  life: number;
   costMult: number;
-  branchChance: number;
-  branchCascade: boolean;
-  connectBonusSec: number;
-  draftBonusSec: number;
-  draftChoices: number;
-  draftExtraChance: number;
-  interestRate: number;
-  interestCap: number;
+  power: boolean;
+  blackoutSec: number;
   offlineRate: number;
   offlineMaxSec: number;
-  events: EventStats;
-  power: PowerStats;
+}
+
+/** Base production: lights × their layer's prod, less the dark ones, plus crossroads' branch lights. */
+export function baseProd(s: GameState): number {
+  const per = litPerLayer(s.lit);
+  let p = 0;
+  for (let k = 0; k < per.length; k++) p += per[k] * LAYERS[k].prod;
+  const dark = Object.keys(s.field.dark);
+  if (dark.length) {
+    const net = buildNetwork(s.seed);
+    for (const i of dark) p -= LAYERS[net[+i]?.layer ?? 0].prod;
+  }
+  const layer = layerProgress(s.lit).layer;
+  const extra = br(s, 'crossroads', 'c');
+  if (extra > 0) p += s.fx.branches * LAYERS[layer].prod * extra;
+  return Math.max(0, p);
 }
 
 export function computeStats(s: GameState): Stats {
-  const mods = new Mods(sources.flatMap((src) => src(s)));
   const fx = s.fx;
-  const buff = (id: string) => (fx.buffs[id] ?? 0) > 0;
-  const layersPassed = layerProgress(s.lit).layer;
+  const set = setBonus(colorCounts(s));
+  const P = baseProd(s);
+  const layer = layerProgress(s.lit).layer;
+  const power = powerOn(s);
+  const out = fx.out > 0;
 
-  const prodMult =
-    mods.get('prod.all', 1, mods.get('chain.rate') * s.lit + mods.get('layer.add') * layersPassed) *
-    Math.pow(1 + mods.get('layer.mul'), layersPassed);
-  const giant = mods.get('giant.mult');
-  const giantFactor = giant > 0 ? 1 + (giant - 1) / 10 : 1;
-  const raw = litPerLayer(s.lit).reduce((sum, n, k) => sum + n * LAYERS[k].prod, 0) * giantFactor;
+  // Bonuses add up inside each group (timed buffs; sparkle bonuses), and the groups multiply.
+  let buffs = 1;
+  if (fx.buffs.star > 0) buffs += 0.5 + 0.25 * br(s, 'star', 'b');
+  if (fx.buffs.burst > 0) buffs += 0.5 + 0.25 * br(s, 'restore', 'b');
+  if (fx.buffs.festival > 0) buffs += 0.3 + 0.1 * br(s, 'gamble', 'a') + (owns(s, 'festival') ? 2 : 0);
+  const allMult = set.allMult * buffs;
 
-  const good = mods.get('event.good', 1);
-  const snowAlways = mods.has('snow.always');
-  const power: PowerStats = {
-    active: cardCtx(s).colors.blue > 0,
-    demand: s.lit * mods.get('power.demand', 1),
-    capacity: s.lit * POWER_HEADROOM * mods.get('power.capacity', 1),
-    duration: mods.base('blackout.duration'),
-    keep: Math.min(1, mods.get('blackout.keep')),
-    battery: Math.min(1, mods.get('battery.share')),
-    gambleMult: mods.get('gamble.mult'),
-    festival: mods.has('festival'),
-    fuseTap: mods.has('fuse.tap'),
-    fuseBonusSec: mods.get('fuse.bonusSec'),
-  };
+  let sparkleMult = set.sparkleMult + 0.05 * br(s, 'ornament', 'c');
+  if (owns(s, 'overload')) {
+    sparkleMult += 0.5 + 0.1 * br(s, 'overload', 'a');
+    if (awake(s, 'overload') && fx.heat >= 0.8) sparkleMult += 0.3;
+  }
+  if (fx.buffs.frenzy > 0) sparkleMult += 0.2 * br(s, 'fractal', 'c');
+  if (out && owns(s, 'festival')) sparkleMult += 3;
 
-  let buffMult = 1;
-  if (buff('rudolph')) buffMult *= mods.base('rudolph.mult');
-  if (buff('choir')) buffMult *= 1 + (CHOIR_MULT - 1) * good;
-  if (buff('snow') || snowAlways) buffMult *= 1 + (mods.base('snow.prod') - 1 + mods.get('prism.rate')) * good;
-  if (buff('gamble') && power.gambleMult > 1) buffMult *= power.gambleMult;
+  const lumiHere = s.field.targets.some((t) => t.kind === 'lumi');
+  const tapMult = lumiHere && owns(s, 'lumi') ? 1.5 + 0.25 * br(s, 'lumi', 'b') : 1;
 
-  const steadyProd = raw * prodMult * mods.get('prod.idle', 1);
-  const prodPerSec = steadyProd * buffMult * (power.active && fx.power.out > 0 ? power.keep : 1);
-  const tapProd = raw * prodMult * buffMult;
-  const tapMult = mods.get('tap.mult', 1) * (1 + mods.get('tesla') * Math.log2(s.lit + 1));
+  let rate = SPARKLE_RATE[layer];
+  if (fx.buffs.festival > 0) rate *= 2;
+  if (out && owns(s, 'festival')) rate *= 4;
+  if (fx.buffs.frenzy > 0) rate *= 3;
+  // A plain sparkle is worth the base rate's share of P, so festivals and frenzies are pure extra.
+  const sparkleValue = ((SPARKLE_YIELD * P) / SPARKLE_RATE[layer]) * allMult * sparkleMult * tapMult;
+
+  const life = SPARKLE_LIFE + set.sparkleLife + (fx.buffs.festival > 0 ? br(s, 'gamble', 'c') : 0);
 
   return {
-    mods,
-    prodMult,
-    prodPerSec,
-    steadyProd,
-    tapProd,
-    tapValue: (mods.base('tap.base') + mods.base('tap.prodShare') * tapProd) * tapMult,
-    critChance: mods.base('tap.critChance'),
-    critMult: mods.base('tap.critMult'),
-    critChainStep: mods.get('tap.critChain'),
-    comboStep: mods.get('tap.comboStep'),
-    rhythm: { on: mods.has('rhythm.on'), window: mods.base('rhythm.window') },
-    rudolphChance: mods.get('rudolph.chance'),
-    gaugePerTap: mods.get('gauge.perTap'),
-    gaugeMult: mods.get('gauge.target', 1),
-    costMult: mods.get('cost.all', 1),
-    branchChance: Math.min(1, mods.base('branch.chance')),
-    branchCascade: mods.has('branch.cascade'),
-    connectBonusSec: mods.get('connect.bonusSec'),
-    draftBonusSec: mods.get('draft.bonusSec'),
-    draftChoices: Math.round(mods.base('draft.choices')),
-    draftExtraChance: Math.min(1, mods.get('draft.extraChance')),
-    interestRate: mods.get('interest.rate'),
-    interestCap: mods.get('interest.cap'),
-    offlineRate: mods.base('offline.rate'),
-    offlineMaxSec: mods.base('offline.maxHours') * 3600,
-    events: {
-      freq: mods.get('event.freq', 1),
-      good,
-      weights: {
-        snow: snowAlways ? 0 : mods.base('snow.freq'),
-        sleigh: mods.base('sleigh.freq'),
-        choir: mods.base('choir.freq'),
-        lumi: mods.get('lumi.freq'),
-      },
-      snowAlways,
-      sleighReward: mods.base('sleigh.reward'),
-      choirDuration: mods.get('choir.duration', 1),
-    },
+    P,
+    set,
+    allMult,
+    sparkleMult,
+    tapMult,
+    sparkleValue,
+    idle: out ? 0 : IDLE_SHARE * P * set.allMult,
+    rate,
+    life,
+    costMult: set.costMult,
     power,
+    blackoutSec: BLACKOUT_SEC * set.blackoutMult,
+    offlineRate: OFFLINE_RATE,
+    offlineMaxSec: OFFLINE_MAX_HOURS * 3600,
   };
 }

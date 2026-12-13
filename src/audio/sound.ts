@@ -4,14 +4,37 @@
 
 import { BeatClock, TUNES, parseChords, parseMelody, type Tune } from './music';
 
-export type Sfx = 'tap' | 'crit' | 'connect' | 'cardOpen' | 'pick' | 'evolve' | 'layer' | 'blackout' | 'restore' | 'sleigh' | 'event' | 'beat';
+export type Sfx =
+  | 'tap'
+  | 'crit'
+  | 'connect'
+  | 'cardOpen'
+  | 'pick'
+  | 'evolve'
+  | 'layer'
+  | 'blackout'
+  | 'restore'
+  | 'sleigh'
+  | 'event'
+  | 'beat'
+  | 'chain'
+  | 'fix'
+  | 'miss'
+  | 'zap'
+  | 'tick'
+  | 'stop'
+  | 'jackpot'
+  | 'awaken'
+  | 'chest'
+  | 'vent'
+  | 'hit';
 
 const SETTINGS_KEY = 'merry-light-audio';
 /** Seconds of notes scheduled ahead of the audio clock. */
 const LOOKAHEAD = 0.25;
 const SCHEDULE_MS = 60;
 /** Effects of one kind closer together than this are dropped (fast tapping would otherwise pile up). */
-const MIN_GAP: Partial<Record<Sfx, number>> = { tap: 0.045, connect: 0.06, crit: 0.05 };
+const MIN_GAP: Partial<Record<Sfx, number>> = { tap: 0.045, connect: 0.06, crit: 0.05, chain: 0.08, fix: 0.05, zap: 0.08, miss: 0.1, hit: 0.04 };
 const VOLUME = { master: 0.8, music: 0.32, sfx: 0.55 };
 
 interface Settings {
@@ -187,6 +210,54 @@ export class Sound {
         break;
       case 'beat':
         this.tone(out, 'triangle', 2093, t, 0.03, 0.12);
+        break;
+      case 'chain':
+        // A quick run up the scale, longer for longer chains.
+        for (let i = 0; i < Math.min(6, 2 + Math.floor(pitch * 6)); i++) this.tone(out, 'triangle', 1046.5 * step(pent[i]), t + i * 0.03, 0.06, 0.22);
+        break;
+      case 'fix':
+        this.tone(out, 'square', 659.25, t, 0.05, 0.2);
+        this.tone(out, 'square', 1318.5, t + 0.05, 0.1, 0.2);
+        break;
+      case 'miss': {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = 'square';
+        o.frequency.setValueAtTime(220, t);
+        o.frequency.exponentialRampToValueAtTime(90, t + 0.2);
+        g.gain.setValueAtTime(0.12, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+        o.connect(g).connect(out);
+        o.start(t);
+        o.stop(t + 0.25);
+        break;
+      }
+      case 'zap':
+        this.hiss(out, t, 0.12, 0.2, 3000);
+        this.tone(out, 'sawtooth', 1760, t, 0.06, 0.08);
+        break;
+      case 'tick':
+        this.tone(out, 'square', 1567.98, t, 0.02, 0.1);
+        break;
+      case 'stop':
+        this.tone(out, 'square', 523.25, t, 0.08, 0.22);
+        break;
+      case 'jackpot':
+        [0, 4, 7, 12, 16, 19, 24, 28].forEach((n, i) => this.tone(out, 'square', 523.25 * step(n), t + i * 0.05, 0.12, 0.2));
+        this.hiss(out, t, 0.5, 0.1, 8000);
+        break;
+      case 'awaken':
+        [0, 7, 12, 19, 24].forEach((n, i) => this.bell(out, 523.25 * step(n), t + i * 0.09, 0.9, 0.25));
+        this.hiss(out, t + 0.3, 0.6, 0.1, 9000);
+        break;
+      case 'chest':
+        [0, 4, 7].forEach((n, i) => this.bell(out, 783.99 * step(n), t + i * 0.08, 0.5, 0.22));
+        break;
+      case 'vent':
+        this.hiss(out, t, 0.35, 0.18, 2000);
+        break;
+      case 'hit':
+        this.tone(out, 'triangle', 880, t, 0.04, 0.2);
         break;
     }
   }

@@ -1,50 +1,12 @@
 // Camera framing. The view is always centered on the first bulb; only the zoom changes.
 // `span` = world units across the shorter side of the screen.
 
-import { layerProgress, type LightNode } from '../core/network';
-import { LAYERS } from '../data/layers';
+import { MIN_SPAN } from '../core/view';
 
-/** Closest auto view: one bulb fills the screen. */
-export const MIN_SPAN = 0.35;
-/** Room left around a finished layer (span = its farthest light × this). */
-export const FRAME_MARGIN = 2.5;
-/** Every lit light stays on screen (span ≥ farthest lit light × this). */
-const KEEP_IN_VIEW = 2.1;
+export { MIN_SPAN, autoSpan } from '../core/view';
+
 /** Closest the player can pinch in. They can never zoom out past the auto view: the growing scale is earned. */
 export const USER_MIN_SPAN = 0.12;
-
-const layerFrames = new WeakMap<LightNode[], number[]>();
-
-/** Span that shows a whole layer's lights, per layer (never shrinking). */
-function framesFor(net: LightNode[]): number[] {
-  let f = layerFrames.get(net);
-  if (!f) {
-    f = [];
-    let prev = MIN_SPAN;
-    for (let k = 0; k < LAYERS.length; k++) {
-      let ext = 0;
-      for (const n of net) if (n.layer === k) ext = Math.max(ext, Math.abs(n.x), Math.abs(n.y));
-      prev = Math.max(prev, ext * FRAME_MARGIN);
-      f.push(prev);
-    }
-    layerFrames.set(net, f);
-  }
-  return f;
-}
-
-/**
- * The automatic view for a light count. Inside a layer it widens evenly (in log scale) from the previous
- * layer's frame to this layer's, so it never jumps at a layer boundary; it also always keeps every lit light on screen.
- */
-export function autoSpan(lit: number, net: LightNode[]): number {
-  const frames = framesFor(net);
-  const { layer, progress } = layerProgress(lit);
-  const from = layer > 0 ? frames[layer - 1] : MIN_SPAN;
-  const to = frames[layer];
-  let ext = 0;
-  for (let i = 0; i < Math.min(lit, net.length); i++) ext = Math.max(ext, Math.abs(net[i].x), Math.abs(net[i].y));
-  return Math.max(from * Math.pow(to / from, progress), ext * KEEP_IN_VIEW);
-}
 
 export class Camera {
   /** Shown span, in log space so zooming feels even at every scale. */

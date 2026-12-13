@@ -1,24 +1,28 @@
 // Full-screen app shell: the world canvas fills the screen; the HUD, card sheets and menus float on top.
 // Started from the title screen, inside the start tap (that gesture unlocks audio on phones).
+// The field (sparkles, crackling bulbs, visitors) is played on the canvas; the fuse box, piggy bank and gift
+// boxes are buttons along the bottom.
 
 import { World, type WorldFx } from '../art/world';
-import type { Sound } from '../audio/sound';
-import { addGauge, gaugeGoal, openOffer, pick } from '../core/draft';
-import { connect, gain, isPaused, nextCost, offlineGain, settleFx, tap, tick } from '../core/economy';
-import { catchEvent, isSnowing, startEvent, type EventKind } from '../core/events';
+import type { Sfx, Sound } from '../audio/sound';
+import { addGauge, openOffer, pick } from '../core/draft';
+import { breakPiggy, connect, gain, isPaused, nextCost, offlineGain, piggyMult, settleFx, tick } from '../core/economy';
+import { addChest, beatWindow, hitTest, hold, launchSleigh, spawnGoldBulb, stroke, tapTarget, wireLength } from '../core/field';
 import { LAYER_START, TOTAL_LIGHTS, layerProgress } from '../core/network';
-import { blackout, powerLoad } from '../core/power';
-import { clearSave, loadGame, saveGame } from '../core/save';
-import { drainSignals, listenSignals, type Signal } from '../core/signals';
+import { blackout, releaseVent, vent } from '../core/power';
+import { clearSave, loadGame, saveGame, savedVersion } from '../core/save';
+import { drainSignals, listenSignals, type Signal, type XY } from '../core/signals';
 import { newState, type GameState } from '../core/state';
-import { computeStats, type Stats } from '../core/stats';
+import { computeStats, owns } from '../core/stats';
 import { CARD_BY_ID } from '../data/cards';
 import { LAYERS } from '../data/layers';
+import { VENT_SEC } from '../data/tuning';
 import { t } from '../i18n';
 import { CardPopup } from './cards';
 import { DeckSheet } from './deck';
 import { el, setText } from './dom';
 import { fmt, fmtTime } from './format';
+import { ChestSheet, RouletteSheet } from './roulette';
 
 const AUTOSAVE_MS = 10_000;
 const HUD_REFRESH_MS = 100;
@@ -26,8 +30,11 @@ const HUD_REFRESH_MS = 100;
 const OFFLINE_MIN_SEC = 60;
 const MAX_FLOATS = 14;
 const TOAST_MS = 2200;
+/** Buffs shown as chips under the gauge. */
+const BUFF_CHIPS = ['star', 'burst', 'festival', 'frenzy'];
 
 export function startApp(root: HTMLElement, sound: Sound, saved: GameState | null = loadGame()) {
+  const migrated = saved !== null && savedVersion() === 2;
   let state: GameState = saved ?? newState();
   let saving = true;
   const save = () => {
@@ -39,21 +46,32 @@ export function startApp(root: HTMLElement, sound: Sound, saved: GameState | nul
   const canvas = el('canvas', 'world px');
   const floats = el('div', 'floats');
   const beat = el('div', 'beat');
-  root.replaceChildren(canvas, beat, floats);
-  const world = new World(canvas, (x, y) => {
-    sound.unlock(); // inside the gesture: wakes audio again if the phone suspended it
-    const stats = computeStats(state);
-    const caught = isPaused(state) ? null : world.hit(x, y);
-    if (caught) {
-      const v = catchEvent(state, caught, stats);
-      floatText(x, y, caught === 'sleigh' ? t('caught.sleigh', { v: fmt(v) }) : t('caught.lumi'), 'catch');
-      return;
-    }
-    const onBeat = stats.rhythm.on && sound.beat.onBeat(sound.now(), stats.rhythm.window);
-    const r = tap(state, onBeat, stats);
-    if (r.value <= 0) return;
-    if (!r.crit) sound.play('tap');
-    floatText(x, y, `+${fmt(r.value)}`, r.crit ? 'crit' : onBeat ? 'onbeat' : '');
+  const hint = el('div', 'hint', t('hint.tap'));
+  root.replaceChildren(canvas, beat, floats, hint);
+  const busy = () => isPaused(state) || roulette.busy || chest.busy;
+  const world = new World(canvas, {
+    tap(p: XY) {
+      sound.unlock(); // inside the gesture: wakes audio again if the phone suspended it
+      if (busy()) return false;
+      const target = hitTest(state, p, world.span, world.hitRadius());
+      if (!target) return false;
+      const onBeat = owns(state, 'carol') && sound.beat.onBeat(sound.now(), beatWindow(state));
+      const kind = target.kind;
+      const v = tapTarget(state, target, onBeat, world.span);
+      const at = world.toClient(p);
+      if (v > 0) floatText(at.x, at.y, `+${fmt(v)}`, onBeat ? 'onbeat' : kind === 'gold' || kind === 'goldBulb' ? 'gold' : '');
+      else if (kind === 'lumi') floatText(at.x, at.y, t('caught.lumi'), 'catch');
+      return true;
+    },
+    wire: () => (owns(state, 'wire') && !busy() ? wireLength(state) : 0),
+    stroke(path: XY[]) {
+      if (busy()) return;
+      const v = stroke(state, path, world.span, world.hitRadius());
+      if (v > 0) {
+        const at = world.toClient(path[path.length - 1]);
+        floatText(at.x, at.y, `+${fmt(v)}`, 'crit');
+      }
+    },
   });
 
   function floatText(clientX: number, clientY: number, text: string, cls = '') {
@@ -82,25 +100,74 @@ export function startApp(root: HTMLElement, sound: Sound, saved: GameState | nul
   const gaugePending = el('span', 'gauge-pending');
   gauge.append(gaugeFill, gaugeLabel, gaugePending);
   const chips = el('div', 'chips');
-  const power = el('div', 'power');
-  const powerFill = el('div', 'power-fill');
-  const powerLabel = el('span', 'power-label');
-  power.append(powerFill, powerLabel);
   const toast = el('div', 'toast');
-  hud.append(main, buttons, gauge, power, chips, toast);
+  hud.append(main, buttons, gauge, chips, toast);
 
   const foot = el('div', 'foot');
   const layerName = el('div', 'foot-layer');
   const nextVal = el('div', 'foot-next');
   foot.append(layerName, nextVal);
 
-  // ── cards ──
+  // ── field buttons: fuse box (hold), piggy bank, gift boxes ──
+  const tools = el('div', 'tools');
+  const fuse = el('button', 'tool fuse');
+  const fuseFill = el('div', 'fuse-fill');
+  const fuseHold = el('div', 'fuse-hold');
+  const fuseLabel = el('span', 'tool-label');
+  fuse.append(fuseFill, fuseHold, el('span', 'tool-icon', '⚡'), fuseLabel);
+  const piggy = el('button', 'tool piggy');
+  const piggyLabel = el('span', 'tool-label');
+  piggy.append(el('span', 'tool-icon', '🐷'), piggyLabel);
+  const gift = el('button', 'tool gift');
+  const giftLabel = el('span', 'tool-label');
+  gift.append(el('span', 'tool-icon', '🎁'), giftLabel);
+  tools.append(fuse, piggy, gift);
+
+  let venting = false;
+  const stopVent = () => {
+    venting = false;
+    releaseVent(state);
+  };
+  fuse.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    venting = true;
+    try {
+      fuse.setPointerCapture(e.pointerId);
+    } catch {
+      /* synthetic event */
+    }
+  });
+  fuse.addEventListener('pointerup', stopVent);
+  fuse.addEventListener('pointercancel', stopVent);
+  fuse.addEventListener('contextmenu', (e) => e.preventDefault());
+  piggy.addEventListener('click', () => {
+    if (busy()) return;
+    const r = piggy.getBoundingClientRect();
+    const v = breakPiggy(state);
+    // Centered: the button sits at the screen edge, where the text would be cut off.
+    if (v > 0) floatText(root.getBoundingClientRect().width / 2, r.top, t('caught.piggy', { v: fmt(v) }), 'gold catch');
+  });
+  gift.addEventListener('click', () => {
+    if (isPaused(state) || roulette.busy) return;
+    chest.open(performance.now() / 1000);
+  });
+
+  // ── cards, roulette, gift boxes ──
   const cards = new CardPopup((id) => {
     pick(state, id);
     refreshHud();
   });
   const deck = new DeckSheet();
   deckBtn.addEventListener('click', () => deck.open(state));
+  const sheetHooks = {
+    sound: (kind: Sfx) => sound.play(kind),
+    done: () => {
+      openOffer(state);
+      refreshHud();
+    },
+  };
+  const roulette = new RouletteSheet(() => state, sheetHooks);
+  const chest = new ChestSheet(() => state, sheetHooks);
 
   // ── settings sheet ──
   const settings = el('div', 'sheet');
@@ -164,7 +231,7 @@ export function startApp(root: HTMLElement, sound: Sound, saved: GameState | nul
     btn.addEventListener('click', () => modal.classList.remove('open'));
   }
 
-  root.append(hud, foot, cards.root, deck.root, settings, modal);
+  root.append(hud, foot, tools, cards.root, roulette.root, chest.root, deck.root, settings, modal);
 
   let toastTimer = 0;
   function showToast(text: string) {
@@ -182,6 +249,7 @@ export function startApp(root: HTMLElement, sound: Sound, saved: GameState | nul
     settleFx(state);
     if (away.amount <= 0) return;
     gain(state, away.amount);
+    state.draft.lastRun = state.runLight; // offline light must not count as a burst in the earning rate
     connect(state);
     const lines = [t('offline.body', { time: fmtTime(away.seconds), v: fmt(away.amount) })];
     if (state.draft.pending > 0) lines.push(t('offline.picks', { n: state.draft.pending }));
@@ -195,8 +263,9 @@ export function startApp(root: HTMLElement, sound: Sound, saved: GameState | nul
     location.reload();
   }
 
-  // ── signals: sound and toasts ──
+  // ── signals: effects, sound and toasts ──
   function onSignal(sig: Signal) {
+    world.effect(sig);
     switch (sig.type) {
       case 'connect':
         sound.play('connect', sig.progress);
@@ -204,8 +273,27 @@ export function startApp(root: HTMLElement, sound: Sound, saved: GameState | nul
       case 'layer':
         sound.play('layer');
         break;
-      case 'crit':
-        sound.play('crit');
+      case 'harvest':
+        if (!state.hintDone) state.hintDone = true;
+        sound.play(sig.crit ? 'crit' : 'tap');
+        break;
+      case 'hit':
+        sound.play('hit');
+        break;
+      case 'chain':
+        sound.play('chain', Math.min(1, sig.n / 10));
+        break;
+      case 'zap':
+        sound.play('zap');
+        break;
+      case 'fix':
+        sound.play('fix');
+        break;
+      case 'miss':
+        sound.play('miss');
+        break;
+      case 'free':
+        showToast(t('event.free'));
         break;
       case 'offer':
         sound.play('cardOpen');
@@ -213,68 +301,73 @@ export function startApp(root: HTMLElement, sound: Sound, saved: GameState | nul
       case 'pick':
         sound.play(sig.evolution ? 'evolve' : 'pick');
         break;
+      case 'awaken':
+        showToast(t('event.awaken', { name: t(`card.${sig.id}.name`) }));
+        break;
+      case 'chest':
+        sound.play('chest');
+        showToast(t('event.chest'));
+        break;
       case 'blackout':
         sound.play('blackout');
         showToast(t('event.blackout'));
         break;
       case 'restore':
         sound.play('restore');
-        showToast(sig.paid > 0 ? `${t('event.restore')} · ${t('event.paid', { v: fmt(sig.paid) })}` : t('event.restore'));
+        showToast(t('event.restore'));
+        break;
+      case 'vent':
+        sound.play('vent');
+        showToast(t('event.vent'));
         break;
       case 'event':
         sound.play(sig.kind === 'sleigh' ? 'sleigh' : 'event');
         showToast(t(`event.${sig.kind}`));
         break;
-      case 'caught':
-        sound.play(sig.kind === 'sleigh' ? 'crit' : 'evolve');
-        break;
-      case 'rudolph':
+      case 'snowman':
         sound.play('event');
-        showToast(t('event.rudolph'));
+        showToast(t('event.snowman'));
+        break;
+      case 'piggy':
+        sound.play('crit');
         break;
     }
   }
 
   // ── HUD refresh ──
-  const chipText = (stats: Stats): string[] => {
-    const b = state.fx.buffs;
-    const s = (id: string) => Math.ceil(b[id] ?? 0);
-    const out: string[] = [];
-    if (b.rudolph > 0) out.push(t('buff.rudolph', { s: s('rudolph') }));
-    if (b.choir > 0) out.push(t('buff.choir', { s: s('choir') }));
-    if (stats.events.snowAlways) out.push(t('buff.snowAlways'));
-    else if (b.snow > 0) out.push(t('buff.snow', { s: s('snow') }));
-    if (b.gamble > 0 && stats.power.gambleMult > 1) out.push(t('buff.gamble', { v: fmt(stats.power.gambleMult), s: s('gamble') }));
-    return out;
-  };
   let chipKey = '';
-
   function refreshHud() {
     const stats = computeStats(state);
+    const fx = state.fx;
     setText(lightVal, `✦ ${fmt(state.light)}`);
-    setText(rateVal, t('hud.perSec', { v: fmt(stats.prodPerSec) }));
+    setText(rateVal, t('hud.perSec', { v: fmt(Math.max(stats.idle, state.draft.earnRate)) }));
     const d = state.draft;
-    gaugeFill.style.width = `${Math.min(100, (d.gauge / gaugeGoal(state, stats)) * 100).toFixed(1)}%`;
+    gaugeFill.style.width = `${Math.min(100, (d.gauge / Math.max(1e-9, d.target)) * 100).toFixed(1)}%`;
     setText(gaugePending, d.pending > 0 ? t('hud.pending', { n: d.pending }) : '');
     const { layer } = layerProgress(state.lit);
     const inLayer = Math.min(LAYERS[layer].nodes, state.lit - LAYER_START[layer]);
     setText(layerName, t('hud.layer', { name: t(`layer.${LAYERS[layer].id}.name`), n: inLayer, max: LAYERS[layer].nodes }));
     const cost = nextCost(state, stats);
     setText(nextVal, state.lit >= TOTAL_LIGHTS ? t('hud.done') : t('hud.next', { v: fmt(Math.max(0, cost - state.light)) }));
-    root.classList.toggle('paused', isPaused(state));
+    root.classList.toggle('paused', busy());
+    hint.classList.toggle('show', !state.hintDone);
 
-    // Power: only once a blue card is owned.
-    power.classList.toggle('on', stats.power.active);
-    if (stats.power.active) {
-      const p = state.fx.power;
-      const out = p.out > 0;
-      power.classList.toggle('out', out);
-      const load = powerLoad(stats);
-      powerFill.style.width = `${(out ? 100 : Math.min(100, p.heat * 100)).toFixed(0)}%`;
-      setText(powerLabel, out ? t('hud.blackout', { s: Math.ceil(p.out) }) : t('hud.power', { v: Math.round(load * 100) }));
-      power.classList.toggle('hot', !out && load > 1);
+    // Fuse box: only once a blue card is owned.
+    fuse.classList.toggle('on', stats.power);
+    if (stats.power) {
+      const out = fx.out > 0;
+      fuse.classList.toggle('out', out);
+      fuse.classList.toggle('hot', !out && fx.heat > 0.75);
+      fuseFill.style.height = `${(out ? 100 : Math.min(100, fx.heat * 100)).toFixed(0)}%`;
+      setText(fuseLabel, out ? t('hud.blackout', { s: Math.ceil(fx.out) }) : t('hud.heat', { v: Math.round(fx.heat * 100) }));
     }
-    const list = chipText(stats);
+    piggy.classList.toggle('on', owns(state, 'piggy'));
+    if (owns(state, 'piggy')) setText(piggyLabel, t('hud.piggy', { v: piggyMult(state).toFixed(1) }));
+    gift.classList.toggle('on', fx.chests.length > 0);
+    setText(giftLabel, fx.chests.length > 1 ? `×${fx.chests.length}` : '');
+
+    const list = BUFF_CHIPS.filter((id) => fx.buffs[id] > 0).map((id) => t(`buff.${id}`, { s: Math.ceil(fx.buffs[id]) }));
+    if (fx.snowing > 0) list.push(t('buff.snow', { s: Math.ceil(fx.snowing) }));
     const key = list.join('|');
     if (key !== chipKey) {
       chipKey = key;
@@ -282,15 +375,16 @@ export function startApp(root: HTMLElement, sound: Sound, saved: GameState | nul
     }
   }
 
-  function worldFx(stats: Stats): WorldFx {
+  function worldFx(): WorldFx {
     const fx = state.fx;
+    const st = computeStats(state);
+    let beatPh = -1;
+    if (owns(state, 'carol')) beatPh = sound.beat.phase(sound.now());
     return {
-      blackout: stats.power.active && fx.power.out > 0 ? 1 - stats.power.keep * 0.5 : 0,
-      heat: stats.power.active ? fx.power.heat : 0,
-      snowing: isSnowing(state, stats),
-      prism: stats.mods.get('prism.rate') > 0,
-      sleigh: fx.buffs.sleigh ?? 0,
-      lumi: fx.buffs.lumi ?? 0,
+      blackout: st.power && fx.out > 0 ? 1 : 0,
+      heat: st.power ? fx.heat : 0,
+      snowing: fx.snowing > 0,
+      beat: beatPh,
     };
   }
 
@@ -301,16 +395,26 @@ export function startApp(root: HTMLElement, sound: Sound, saved: GameState | nul
   function frame(nowMs: number) {
     const dt = Math.min(0.25, Math.max(0, (nowMs - last) / 1000));
     last = nowMs;
-    tick(state, dt);
+    const now = nowMs / 1000;
+    state.field.aspect = world.aspect();
+    if (!busy()) {
+      tick(state, dt);
+      if (venting) vent(state, dt);
+      const hp = world.holdPoint();
+      if (hp && owns(state, 'santaHand')) hold(state, dt, hp, world.span);
+    }
     for (const sig of drainSignals()) onSignal(sig);
     const stats = computeStats(state);
     const cost = nextCost(state, stats);
-    world.render(state, Number.isFinite(cost) ? state.light / cost : 0, nowMs / 1000, dt, worldFx(stats));
+    const wfx = worldFx();
+    world.render(state, Number.isFinite(cost) ? state.light / cost : 0, now, dt, wfx);
+    fuseHold.style.width = `${Math.min(100, (state.fx.vent / VENT_SEC) * 100).toFixed(0)}%`;
     cards.sync(state);
+    roulette.sync(now);
+    chest.sync(now);
     // Carol rhythm: the screen edge pulses on the music's beat.
-    if (stats.rhythm.on) {
-      const ph = sound.beat.phase(sound.now());
-      beat.style.opacity = (Math.pow(1 - ph, 3) * 0.9).toFixed(2);
+    if (wfx.beat >= 0) {
+      beat.style.opacity = (Math.pow(1 - wfx.beat, 3) * 0.9).toFixed(2);
       const n = Math.floor((sound.now() - sound.beat.start) / sound.beat.period);
       if (n !== lastBeat && !sound.settings.music) sound.play('beat');
       lastBeat = n;
@@ -323,6 +427,7 @@ export function startApp(root: HTMLElement, sound: Sound, saved: GameState | nul
   }
 
   settleAway();
+  if (migrated) showModal(t('offline.title'), [t('offline.migrated')], t('offline.ok'));
   refreshHud();
   requestAnimationFrame(frame);
 
@@ -359,19 +464,25 @@ export function startApp(root: HTMLElement, sound: Sound, saved: GameState | nul
     },
     /** Fill the card gauge now. */
     fill() {
-      addGauge(state, gaugeGoal(state) - state.draft.gauge);
+      addGauge(state, state.draft.target - state.draft.gauge);
       openOffer(state);
     },
-    /** Own a card at a level (0 removes it). */
-    card(id: string, lv = 1) {
+    /** Own a card with branch points (a = -1 removes it). */
+    card(id: string, a = 0, b = 0, c = 0) {
       if (!CARD_BY_ID[id]) return `unknown card ${id}`;
-      if (lv > 0) state.cards[id] = lv;
+      if (a >= 0) state.cards[id] = { a, b, c };
       else delete state.cards[id];
-      return { ...state.cards };
+      return JSON.stringify(state.cards);
     },
-    /** Start an event now: snow, choir, sleigh, lumi. */
-    event(kind: EventKind) {
-      startEvent(state, kind, computeStats(state));
+    /** Start an event now: sleigh, goldBulb, lumi, star, snow. */
+    event(kind: string) {
+      if (kind === 'sleigh') launchSleigh(state);
+      else if (kind === 'goldBulb') spawnGoldBulb(state);
+      else state.fx.timers[kind] = 0.001;
+    },
+    /** A gift box (0 = rolled, or 1 / 3 / 5 cells). */
+    chest(cells = 0) {
+      addChest(state, 'debug', cells);
     },
     /** Blow the fuse now (needs a blue card). */
     blackout() {

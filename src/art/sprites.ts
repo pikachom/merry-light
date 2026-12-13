@@ -150,3 +150,120 @@ let lumiCache: HTMLCanvasElement | null = null;
 export function lumiSprite(): HTMLCanvasElement {
   return (lumiCache ??= paint(LUMI, { Y: '#ffd34d', W: '#fff6d0', e: '#3a2a50', c: '#ff8ad8' }));
 }
+
+// ── Field targets (S4 stand-in pixel art; S5 replaces them) ──
+
+// Four-point sparkle: a dim rim, b mid, c bright, d core, e white heart.
+const SPARK = [
+  '....a....',
+  '....b....',
+  '...aca...',
+  '..abdba..',
+  'abcdedcba',
+  '..abdba..',
+  '...aca...',
+  '....b....',
+  '....a....',
+];
+const BIG_SPARK = [
+  '......a......',
+  '......b......',
+  '.....aba.....',
+  '.....bcb.....',
+  '..a.acdca.a..',
+  '...bcdddcb...',
+  'abcddeeeddcba',
+  '...bcdddcb...',
+  '..a.acdca.a..',
+  '.....bcb.....',
+  '.....aba.....',
+  '......b......',
+  '......a......',
+];
+const SPARK_PAL: Record<string, Record<string, string>> = {
+  sparkle: { a: '#7a5cff', b: '#9fd0ff', c: '#d6f0ff', d: '#ffffff', e: '#ffffff' },
+  gold: { a: '#a0522d', b: '#feae34', c: '#ffd34d', d: '#fff0a0', e: '#ffffff' },
+  big: { a: '#c0306a', b: '#ff6fa8', c: '#ffc0dc', d: '#fff0f6', e: '#ffffff' },
+};
+const sparkCache = new Map<string, HTMLCanvasElement>();
+
+export function sparkSprite(kind: 'sparkle' | 'gold' | 'big'): HTMLCanvasElement {
+  let c = sparkCache.get(kind);
+  if (!c) {
+    c = paint(kind === 'big' ? BIG_SPARK : SPARK, SPARK_PAL[kind]);
+    sparkCache.set(kind, c);
+  }
+  return c;
+}
+
+// Snowflake. w white, b ice blue.
+const FLAKE = ['..b.b..', 'b..w..b', '.b.w.b.', '..www..', '.b.w.b.', 'b..w..b', '..b.b..'];
+let flakeCache: HTMLCanvasElement | null = null;
+export function flakeSprite(): HTMLCanvasElement {
+  return (flakeCache ??= paint(FLAKE, { w: '#ffffff', b: '#9fd0ff' }));
+}
+
+// Snowman with a red scarf. w snow, s shade, k coal, o carrot, r scarf, h hat.
+const SNOWMAN = [
+  '...hhhhh...',
+  '...hhhhh...',
+  '..hhhhhhh..',
+  '...wwwww...',
+  '..wwkwkww..',
+  '..wwwwoow..',
+  '...wwwww...',
+  '..rrrrrrr..',
+  '.wwwrrwwww.',
+  'wwwwwkwwwws',
+  'wwwwwwwwwws',
+  'wwwwwkwwwws',
+  '.wwwwwwwss.',
+  '..sssssss..',
+];
+let snowmanCache: HTMLCanvasElement | null = null;
+export function snowmanSprite(): HTMLCanvasElement {
+  return (snowmanCache ??= paint(SNOWMAN, { w: '#f4f8ff', s: '#b8c6e0', k: '#2a2a3a', o: '#ff8a3a', r: '#e43b44', h: '#2a2438' }));
+}
+
+// Branch button: a green plus in a ring. g green, G light, w white.
+const BRANCH = ['..ggggg..', '.gGGGGGg.', 'gGGGwGGGg', 'gGGGwGGGg', 'gGwwwwwGg', 'gGGGwGGGg', 'gGGGwGGGg', '.gGGGGGg.', '..ggggg..'];
+let branchCache: HTMLCanvasElement | null = null;
+export function branchSprite(): HTMLCanvasElement {
+  return (branchCache ??= paint(BRANCH, { g: '#2a7a3a', G: '#63c74d', w: '#ffffff' }));
+}
+
+// Piggy bank (gold). p pink, P light, k eye, c coin slot gold.
+const PIGGY = [
+  '....cc......',
+  '..pppppppp..',
+  '.pPPPPPPPPp.',
+  'pPPkPPPPPPpp',
+  'pPPPPPPPPPpP',
+  'pPPPPPPPPPpp',
+  '.pPPPPPPPPp.',
+  '..pp....pp..',
+];
+let piggyCache: HTMLCanvasElement | null = null;
+export function piggySprite(): HTMLCanvasElement {
+  return (piggyCache ??= paint(PIGGY, { p: '#c0507a', P: '#ff9ac0', k: '#3a2030', c: '#ffd34d' }));
+}
+
+// Fuse box. g gray, G light, y lightning, r red light.
+const FUSE = ['gggggggg', 'gGGGGGGg', 'gGGyyGGg', 'gGyyGGGg', 'gGGyyGGg', 'gGGGyGGg', 'gGGGGGrg', 'gggggggg'];
+let fuseCache: HTMLCanvasElement | null = null;
+export function fuseSprite(): HTMLCanvasElement {
+  return (fuseCache ??= paint(FUSE, { g: '#3a4060', G: '#6a7090', y: '#ffe066', r: '#ff3b3b' }));
+}
+
+// Gift box. r red, R light, y ribbon, Y light ribbon.
+const GIFT = ['..y..y..', '...yy...', 'rrrYYrrr', 'rRRYYRRr', 'yyyYYyyy', 'rRRYYRRr', 'rRRYYRRr', 'rrrYYrrr'];
+let giftCache: HTMLCanvasElement | null = null;
+export function giftSprite(): HTMLCanvasElement {
+  return (giftCache ??= paint(GIFT, { r: '#8c1c2c', R: '#e43b44', y: '#feae34', Y: '#ffe066' }));
+}
+
+// 3×5 pixel digits for the restore numbers.
+const DIGITS = ['111101101101111', '010110010010111', '111001111100111', '111001111001111', '101101111001001'];
+export function digitPixels(n: number): boolean[] {
+  return [...(DIGITS[n] ?? DIGITS[0])].map((c) => c === '1');
+}

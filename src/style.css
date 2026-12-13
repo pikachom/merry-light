@@ -49,6 +49,40 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
 .float.crit { color: #ff6b6b; font-size: 20px; text-shadow: 0 1px 0 #000, 0 0 6px #ff3b3b; }
 .float.onbeat { color: #ffb3f0; }
 .float.catch { color: var(--white); font-size: 14px; white-space: nowrap; }
+.float.gold { color: #ffd34d; font-size: 17px; text-shadow: 0 1px 0 #000, 0 0 6px #feae34; }
+
+/* First-run hint */
+.hint {
+  position: absolute; left: 50%; top: 30%; transform: translateX(-50%); pointer-events: none; z-index: 2;
+  padding: 6px 12px; border-radius: 4px; background: var(--glass); border: 2px solid var(--gold); font-size: 13px;
+  opacity: 0; transition: opacity 0.3s;
+}
+.hint.show { opacity: 1; animation: pulse 1.6s ease-in-out infinite; }
+
+/* Field buttons: fuse box, piggy bank, gift boxes (bottom right, above the layer name) */
+.tools {
+  position: absolute; right: 10px; bottom: calc(58px + var(--safe-b)); z-index: 3;
+  display: flex; flex-direction: column-reverse; gap: 8px; pointer-events: none;
+}
+.tool {
+  position: relative; display: none; width: 56px; height: 56px; padding: 0; overflow: hidden;
+  pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  background: var(--glass); border: 2px solid var(--frame); border-radius: 6px; box-shadow: 0 3px 0 var(--frame-dark);
+}
+.tool.on { display: block; }
+.tool:active { transform: translateY(2px); box-shadow: 0 1px 0 var(--frame-dark); }
+.tool-icon { position: relative; display: block; font-size: 22px; line-height: 38px; }
+.tool-label { position: relative; display: block; font-size: 9px; line-height: 12px; text-shadow: 0 1px 0 #000; white-space: nowrap; }
+.fuse { border-color: var(--blue); }
+.fuse-fill { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: linear-gradient(0deg, #4da6ff80, #ffe06680, #ff5a5ac0); }
+.fuse-hold { position: absolute; left: 0; top: 0; height: 3px; width: 0; background: #bfe8ff; }
+.fuse.hot { animation: hot 0.4s steps(2) infinite; }
+@keyframes hot { 50% { border-color: #ff5a5a; box-shadow: 0 3px 0 var(--frame-dark), 0 0 12px #ff5a5a; } }
+.fuse.out { border-color: #2a2f55; }
+.fuse.out .fuse-fill { background: #2a2f55c0; }
+.piggy { border-color: #ff9ac0; }
+.gift { border-color: var(--gold); animation: giftBob 1.2s ease-in-out infinite; }
+@keyframes giftBob { 50% { transform: translateY(-3px); } }
 
 /* Carol rhythm: the screen edge pulses on the beat. */
 .beat {
@@ -72,22 +106,12 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
 .hud-gear { font-size: 18px; }
 .hud-deck { color: var(--gold); font-weight: bold; }
 
-/* Buff chips, power meter and toasts under the gauge */
+/* Buff chips and toasts under the gauge */
 .chips { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px; min-height: 0; }
 .chip {
   font-size: 10px; padding: 2px 6px; border-radius: 3px; background: var(--glass);
   border: 1px solid var(--gold); color: var(--gold); text-shadow: 0 1px 0 #000;
 }
-.power {
-  grid-column: 1 / -1; position: relative; height: 12px; display: none; background: var(--glass);
-  border: 2px solid var(--blue); border-radius: 3px; overflow: hidden;
-}
-.power.on { display: block; }
-.power-fill { position: absolute; inset: 0 auto 0 0; width: 0; background: linear-gradient(90deg, #4da6ff, #ffe066, #ff5a5a); }
-.power.out .power-fill { background: #2a2f55; }
-.power.hot { animation: hot 0.4s steps(2) infinite; }
-@keyframes hot { 50% { border-color: #ff5a5a; } }
-.power-label { position: absolute; left: 6px; top: 0; font-size: 8px; line-height: 8px; text-shadow: 0 1px 0 #000; }
 .toast {
   grid-column: 1 / -1; justify-self: center; margin-top: 4px; padding: 6px 12px; border-radius: 4px;
   background: #0b0d1fe0; border: 2px solid var(--gold); color: var(--text); font-size: 12px; text-align: center;
@@ -153,20 +177,17 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
 }
 .card-glyph { font-size: 24px; color: var(--c); text-shadow: 0 0 8px var(--c); }
 .card-name { font-size: 12px; font-weight: bold; }
-.card-tags { display: flex; flex-wrap: wrap; gap: 3px; }
-.card-tag { font-size: 9px; color: var(--muted); }
 .card-desc { font-size: 10px; line-height: 1.45; }
-.card-cost { color: #ff6b6b; font-weight: bold; }
+.card-points { display: flex; gap: 4px; }
+.card-pt { flex: 1; text-align: center; font-size: 10px; padding: 2px 0; border-radius: 2px; background: #0b0d1f; color: var(--muted); }
+.card-pt.awake { color: var(--gold); box-shadow: inset 0 0 0 1px var(--gold); }
+.card.up .card-lv { color: #7ec8ff; }
 .card-from { font-size: 9px; color: #ffb347; }
 .card-art { position: relative; }
 .card-badge {
   position: absolute; top: 3px; right: 3px; font-size: 9px; padding: 1px 4px; border-radius: 2px;
   background: #ffb347; color: #2a1a00; font-weight: bold;
 }
-/* Curses: a red frame whatever the color. */
-.card.r-curse { border-color: #ff3b3b; box-shadow: 0 3px 0 var(--frame-dark), 0 0 10px #ff3b3b90; }
-.r-curse .card-rarity { color: #ff6b6b; font-weight: bold; }
-.r-curse .card-art { background: radial-gradient(circle at 50% 60%, #ff3b3b55, #05060f 75%); }
 /* Evolutions: shimmering gold frame. */
 .card.evo { border-color: #ffb347; animation: cardIn 0.35s backwards, evoGlow 1.2s ease-in-out infinite alternate; }
 @keyframes evoGlow { from { box-shadow: 0 3px 0 var(--frame-dark), 0 0 6px #ffb34780; } to { box-shadow: 0 3px 0 var(--frame-dark), 0 0 18px #ffd34d; } }
@@ -208,7 +229,7 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
 .deck-tier.rainbow { align-self: flex-start; font-size: 10px; }
 .deck-cards { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .deck-card { font-size: 10px; padding: 1px 5px; border-radius: 2px; background: #1f2550; }
-.deck-card.r-curse { color: #ff8a8a; }
+.deck-card.awake { color: var(--gold); box-shadow: inset 0 0 0 1px var(--gold); }
 .deck-card.r-legendary { color: #ffb347; }
 .deck-evo { display: flex; justify-content: space-between; gap: 6px; font-size: 10px; padding: 4px 8px; border-left: 3px solid #2c3463; color: #8890b8; }
 .deck-evo.ready { border-color: var(--gold); color: var(--text); }
@@ -251,3 +272,40 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
 }
 .modal-box p { margin: 0 0 6px; line-height: 1.6; }
 .modal-title { font-weight: bold; color: var(--gold); margin-bottom: 6px; }
+
+/* Upgrade roulette */
+.roulette-box, .chest-box { align-items: center; text-align: center; }
+.wheel { position: relative; width: min(78vw, 290px); aspect-ratio: 1; margin: 4px 0; }
+.wheel-hub {
+  --c: var(--frame);
+  position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; transform: translate(-50%, -50%);
+  display: grid; place-items: center; font-size: 30px; color: var(--c); text-shadow: 0 0 10px var(--c);
+  border: 2px solid var(--c); border-radius: 50%; background: #0b0d1f;
+}
+.wheel-cell {
+  position: absolute; width: 64px; height: 40px; transform: translate(-50%, -50%);
+  display: grid; place-items: center; font-size: 12px; font-weight: bold;
+  background: var(--win2); border: 2px solid var(--frame); border-radius: 4px; transition: transform 0.08s;
+}
+.wheel-cell.k-double { color: #7ec8ff; }
+.wheel-cell.k-jackpot { color: var(--gold); border-color: var(--gold); }
+.wheel-cell.near { box-shadow: 0 0 10px #ffb347; border-color: #ffb347; }
+.wheel-cell.on { background: #fff6d0; color: #2a1a00; transform: translate(-50%, -50%) scale(1.12); }
+.wheel-cell.won { background: var(--gold); color: #2a1a00; animation: won 0.5s steps(2) 3; }
+@keyframes won { 50% { box-shadow: 0 0 18px var(--gold); } }
+.roulette-legend { display: flex; flex-direction: column; gap: 3px; width: 100%; font-size: 10px; text-align: left; }
+.legend-row { padding: 2px 6px; border-left: 3px solid var(--frame); color: var(--muted); }
+.legend-row.near { border-color: #ffb347; color: var(--text); }
+.legend-row.awake { border-color: var(--gold); color: var(--gold); }
+.roulette-result { min-height: 18px; font-size: 13px; font-weight: bold; white-space: pre-line; color: var(--gold); }
+.roulette-result.awake { color: #ffb347; text-shadow: 0 0 8px #ffb347; }
+.roulette-btn, .chest-box .btn { min-width: 160px; font-size: 15px; }
+.btn:disabled { opacity: 0.5; }
+
+/* Gift box */
+.chest-reel { display: flex; gap: 10px; margin: 6px 0; }
+.chest-slot { width: 72px; padding: 14px 0; font-weight: bold; border: 2px solid var(--frame); border-radius: 4px; background: var(--win2); }
+.chest-slot.on { background: #fff6d0; color: #2a1a00; }
+.chest-slot.won { background: var(--gold); color: #2a1a00; box-shadow: 0 0 16px var(--gold); }
+.chest-list { display: flex; flex-direction: column; gap: 3px; min-height: 20px; font-size: 12px; }
+.chest-row.awake { color: #ffb347; font-weight: bold; }
